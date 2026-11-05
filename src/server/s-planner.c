@@ -500,13 +500,22 @@ sais_plan_curve(struct vhd *vhd, sais_hardware_t *hw)
 		sqlite3_finalize(stmt);
 	}
 
-	/* the most any step took on it, what a step with no history counts as */
+	/*
+	 * What a step typically peaks at on it, the middle of its build
+	 * steps' rows, is what a step with no history counts as.  Not the
+	 * most any step took: that was an asan ctest's 3.6GB on a 4GB VM,
+	 * and every new task on the VM was then held for the VM to empty
+	 */
 	if (sqlite3_prepare_v2(vhd->pdb_metrics,
-			"SELECT MAX(peak_mem_rss) FROM build_metrics WHERE "
-			"hardware = ?1", -1, &stmt, NULL) == SQLITE_OK) {
+			"SELECT peak_mem_rss FROM build_metrics WHERE "
+			"hardware = ?1 AND step > 2 AND peak_mem_rss > 0 "
+			"ORDER BY peak_mem_rss LIMIT 1 OFFSET (SELECT COUNT(*) "
+			"FROM build_metrics WHERE hardware = ?1 AND step > 2 "
+			"AND peak_mem_rss > 0) / 2", -1, &stmt, NULL) ==
+								SQLITE_OK) {
 		sqlite3_bind_text(stmt, 1, hw->name, -1, SQLITE_STATIC);
 		if (sqlite3_step(stmt) == SQLITE_ROW)
-			hw->mem_max = (uint64_t)sqlite3_column_int64(stmt, 0);
+			hw->mem_typ = (uint64_t)sqlite3_column_int64(stmt, 0);
 		sqlite3_finalize(stmt);
 	}
 
@@ -1142,8 +1151,8 @@ sais_plan_kind_name(int kind)
 /*
  * A step with no rows here has no memory estimate, and the builder would
  * reserve nothing for it: any number of them could start at once, and did.
- * Until it has rows it counts as the most any step ever took on its machine,
- * which is what the builder sees of what a step here can want.
+ * Until it has rows it counts as what a step typically peaks at on its
+ * machine, the middle of the rows there.
  */
 
 static void
@@ -1157,11 +1166,11 @@ sais_plan_mem_floor(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 		return;
 
 	sais_plan_curve(vhd, hw);
-	if (!hw->mem_max)
+	if (!hw->mem_typ)
 		return;
 
-	task->est_peak_mem_kib = hw->mem_max / 1024 > UINT_MAX ? UINT_MAX :
-					(unsigned int)(hw->mem_max / 1024);
+	task->est_peak_mem_kib = hw->mem_typ / 1024 > UINT_MAX ? UINT_MAX :
+					(unsigned int)(hw->mem_typ / 1024);
 
 	/* once per step: it's offered again each time the builder refuses */
 	if (!strcmp(hw->floor_task, task->uuid) &&
@@ -1170,16 +1179,17 @@ sais_plan_mem_floor(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 	lws_strncpy(hw->floor_task, task->uuid, sizeof(hw->floor_task));
 	hw->floor_step = build_step;
 
-	lws_humanize(h, sizeof(h), hw->mem_max, humanize_schema_si);
+	lws_humanize(h, sizeof(h), hw->mem_typ, humanize_schema_si);
 	if (build_step)
 		sais_task_logf(vhd, task->uuid, "planner: step %d: nothing "
-			       "known of its memory here, counted as the most "
-			       "any step took on hw%d, %sB", build_step + 1,
-			       hw->index, h);
+			       "known of its memory here, counted as what a "
+			       "step typically peaks at on hw%d, %sB",
+			       build_step + 1, hw->index, h);
 	else
 		sais_task_logf(vhd, task->uuid, "planner: nothing known of "
-			       "this task's memory here, counted as the most "
-			       "any step took on hw%d, %sB", hw->index, h);
+			       "this task's memory here, counted as what a "
+			       "step typically peaks at on hw%d, %sB",
+			       hw->index, h);
 }
 
 /*
@@ -1811,8 +1821,9 @@ sais_planner_metric_arrived(struct vhd *vhd, const sai_build_metric_t *m)
 
 		sais_plan_curve(vhd, hw);
 		was = hw->ceiling;
-		if (m->peak_mem_rss > hw->mem_max)
-			hw->mem_max = m->peak_mem_rss;
+		/* the first row on a machine is what's typical there until a restart */
+		if (!hw->mem_typ && m->step > 2)
+			hw->mem_typ = m->peak_mem_rss;
 
 		/*
 		 * The cores it got, with those that ran with it, are cores

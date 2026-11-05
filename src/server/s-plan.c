@@ -79,6 +79,8 @@
 #define SAIS_PLAN_HYSTERESIS_PCT	10
 /* what a task nothing is known about is taken to need */
 #define SAIS_PLAN_UNKNOWN_US		(5 * 60 * LWS_US_PER_SEC)
+/* a finished task that took longer than this is no guide to any other */
+#define SAIS_PLAN_GUIDE_MAX_SECS	(24 * 3600)
 /* a task's estimate is recomputed after this, as well as when a row lands */
 #define SAIS_PLAN_EST_TTL_US		(3600 * LWS_US_PER_SEC)
 /* a running task that has used its estimate up still has this much left */
@@ -749,6 +751,21 @@ sais_plan_pevent_compare(const void *a, const void *b)
 	return x->created < y->created ? 1 : -1;
 }
 
+/*
+ * n finished tasks took dur[] on the platform, sorted: they count for the
+ * guess as if each took the middle one
+ */
+
+static void
+sais_plan_pplat_took(sais_plan_pplat_t *pl, const uint64_t *dur, size_t n)
+{
+	if (!pl || !n)
+		return;
+
+	pl->known_us += dur[n / 2] * LWS_US_PER_SEC * n;
+	pl->known_n += (int)n;
+}
+
 static void
 sais_plan_send(struct vhd *vhd);
 static void
@@ -936,27 +953,55 @@ sais_plan_recompute(struct vhd *vhd)
 		/*
 		 * What this event's finished tasks took on each platform: the
 		 * best guide there is for a task with no history of its own
-		 * there, eg, a platform building this repo for the first time
+		 * there, eg, a platform building this repo for the first time.
+		 * The middle one of them stands for them all rather than their
+		 * mean: a single task whose duration was wrong by the age of
+		 * the epoch put every guess in the fleet at 200 hours.  And
+		 * one that took over a day took that long for some reason of
+		 * its own, and is no guide.
 		 */
-		if (sqlite3_prepare_v2(pdb, "select platform, count(*), "
-			"sum(duration) from tasks t1 where idle=0 and "
-			"state IN (3,4) and duration > 0 and run = (select "
+		if (sqlite3_prepare_v2(pdb, "select platform, duration from "
+			"tasks t1 where idle=0 and state IN (3,4) and "
+			"duration > 0 and duration < ?1 and run = (select "
 			"max(run) from tasks t2 where t1.uuid = t2.uuid) "
-			"group by platform", -1, &sm, NULL) == SQLITE_OK) {
+			"order by platform, duration", -1, &sm, NULL) ==
+								SQLITE_OK) {
+			sais_plan_pplat_t *pl = NULL;
+			uint64_t *dur = NULL;
+			size_t n = 0, alloc = 0;
+			char cur[96];
+
+			cur[0] = '\0';
+			sqlite3_bind_int64(sm, 1, SAIS_PLAN_GUIDE_MAX_SECS);
 			while (sqlite3_step(sm) == SQLITE_ROW) {
 				const char *plat = (const char *)
 						sqlite3_column_text(sm, 0);
-				sais_plan_pplat_t *pl = plat && plat[0] ?
-					sais_plan_pplat_find(vhd, plat) : NULL;
 
+				if (!plat || !plat[0])
+					continue;
+
+				if (strcmp(plat, cur)) {
+					sais_plan_pplat_took(pl, dur, n);
+					lws_strncpy(cur, plat, sizeof(cur));
+					pl = sais_plan_pplat_find(vhd, plat);
+					n = 0;
+				}
 				if (!pl)
 					continue;
 
-				pl->known_n += sqlite3_column_int(sm, 1);
-				pl->known_us += (uint64_t)
-					sqlite3_column_int64(sm, 2) *
-							LWS_US_PER_SEC;
+				if (n == alloc) {
+					uint64_t *d1;
+
+					alloc = alloc ? alloc * 2 : 64;
+					d1 = realloc(dur, alloc * sizeof(*dur));
+					if (!d1)
+						break;
+					dur = d1;
+				}
+				dur[n++] = (uint64_t)sqlite3_column_int64(sm, 1);
 			}
+			sais_plan_pplat_took(pl, dur, n);
+			free(dur);
 			sqlite3_finalize(sm);
 		}
 

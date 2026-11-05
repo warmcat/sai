@@ -240,9 +240,11 @@ the chosen `-j` when that's known, else what it took at the nearest lower
 `-j` scaled up by the increase, since a build's compilers mostly come one
 per job, or what it took at a higher `-j`, which is a safe ceiling.  A step
 with no rows here at all, or a task none of whose steps have run here, is
-counted as the most any step ever took on its machine until it has: left at
-nothing, any number of them could start at once, and when a push starts a
-dozen tasks together they do.  The builder adds the estimates of the steps
+counted as what a step typically peaks at on its machine, the middle of the
+rows there, until it has: left at nothing, any number of them could start
+at once, and when a push starts a dozen tasks together they do.  Not the
+most any step took there: on a 4GB VM that was an asan ctest's 3.6GB, and
+every new task on the VM was held for the VM to empty.  The builder adds the estimates of the steps
 it has running and admits another only while they all fit in what was free
 when it started, peaks counted as if they come together, since they do; a
 step it has no estimate for at all counts as an eighth of that.  Whatever
@@ -252,10 +254,9 @@ their estimates stop new ones rather than the OOM killer stopping them all.
 That wait is for a running step to end and give its memory back: with
 nothing of the builder's running, what's free is all there will be, and the
 step is taken on it, the log saying it may run short when that's less than
-it's counted as.  Otherwise a step counted as the most any step took on a
-small machine, more than it has free when idle, would be refused every 15s
-for the two hours the task keeps its job dir and then failed for not
-finishing.  A builder that refuses the step for its memory, or because it's
+it's counted as.  Otherwise a step counted as more than a small machine
+has free when idle would be refused every 15s for the two hours the task
+keeps its job dir and then failed for not finishing.  A builder that refuses the step for its memory, or because it's
 full, just ends the offer; the step is offered again later as anything else
 is.
 
@@ -300,9 +301,11 @@ go, coalesced, and at least once a minute while anything runs.
 The plan starts from how long each unfinished task should take on its
 platform: the newest row of each of its steps there added up, as the builder
 is told when offered the task.  A task with no rows yet is guessed from its
-neighbours: the mean of the tasks with history on the same platform, counting
-what the open events' finished tasks took there, else across every platform,
-else 5 minutes; the plan marks it a guess whichever it got.  A task part way
+neighbours: the mean of the tasks with history on the same platform, with
+what the open events' finished tasks took there counted as the middle one
+of them, since one task with a wrong duration would otherwise set every
+guess, and one that took over a day not counted at all; else across every
+platform, else 5 minutes; the plan marks it a guess whichever it got.  A task part way
 through counts only the steps it has left, and a running one what should be
 left of it; one past its estimate is given a tenth of what it has taken so
 far.  From

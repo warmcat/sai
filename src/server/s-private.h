@@ -372,7 +372,7 @@ typedef struct sais_hardware {
 	int			ceiling;	/* the most demand it may carry, 0 no limit */
 	int			hurt_load;	/* a load that hurt it, -1 never */
 	char			hurt[24];	/* how: "ran out of memory" */
-	uint64_t		mem_max;	/* the most any step peaked at on it */
+	uint64_t		mem_typ;	/* what a step typically peaks at on it */
 
 	/* so a step's wait is logged once */
 	char			wait_task[65];
