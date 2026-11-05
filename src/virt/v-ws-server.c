@@ -130,6 +130,20 @@ saiv_vm_is_busy(const saiv_vm_t *vm, const sai_platform_pending_task_t *t)
 	return 0;
 }
 
+/* one basis VM's builder, so every VM from it, may offer several platforms */
+
+static int
+saiv_plat_offers(const saiv_plat_t *vp, const char *platform)
+{
+	int n;
+
+	for (n = 0; n < vp->count_platforms; n++)
+		if (!strcmp(vp->platforms[n], platform))
+			return 1;
+
+	return 0;
+}
+
 /*
  * How many more VMs the pending task entry wants from us, and for which of our
  * platforms.
@@ -138,6 +152,9 @@ saiv_vm_is_busy(const saiv_vm_t *vm, const sai_platform_pending_task_t *t)
  * busy, because they're still booting or are up but idle, are about to take
  * them, so we only need more VMs for the rest.  Our busy VMs won't be taking
  * any, however long the work they already have takes.
+ *
+ * A VM offering several platforms is busy, or not, for each of them apart:
+ * its builder takes tasks for each platform with instances of its own.
  */
 
 static int
@@ -149,9 +166,8 @@ saiv_plat_demand(const sai_platform_pending_task_t *t, saiv_plat_t **pvp)
 
 	lws_start_foreach_dll(struct lws_dll2 *, d, virt.plat_owner.head) {
 		saiv_plat_t *vp = lws_container_of(d, saiv_plat_t, list);
-		const char *pname = vp->platform[0] ? vp->platform : vp->name;
 
-		if (!strcmp(pname, t->plat)) {
+		if (saiv_plat_offers(vp, t->plat)) {
 			*pvp = vp;
 			break;
 		}
@@ -410,14 +426,24 @@ saiv_server_state(void *userobj, void *sh, lws_ss_constate_t state,
 			pc->on = 1;
 			lws_dll2_add_tail(&pc->list, &pmb.power_controllers);
 
-			/* Register our platforms as the "builders" we manage */
+			/*
+			 * Register our platforms as the "builders" we manage,
+			 * every one each basis VM offers
+			 */
 			lws_start_foreach_dll(struct lws_dll2 *, d, virt.plat_owner.head) {
 				saiv_plat_t *vp = lws_container_of(d, saiv_plat_t, list);
-				sai_controlled_builder_t *c = lwsac_use_zero(&ac, sizeof(*c), 512);
-				if (c) {
-					const char *pname = vp->platform[0] ? vp->platform : vp->name;
-					lws_strncpy(c->name, pname, sizeof(c->name));
-					lws_dll2_add_tail(&c->list, &pc->controlled_builders_owner);
+				int n;
+
+				for (n = 0; n < vp->count_platforms; n++) {
+					sai_controlled_builder_t *c =
+						lwsac_use_zero(&ac, sizeof(*c), 512);
+
+					if (!c)
+						break;
+					lws_strncpy(c->name, vp->platforms[n],
+						    sizeof(c->name));
+					lws_dll2_add_tail(&c->list,
+						&pc->controlled_builders_owner);
 				}
 			} lws_end_foreach_dll(d);
 		}

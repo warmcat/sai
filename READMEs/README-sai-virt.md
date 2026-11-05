@@ -79,7 +79,19 @@ Each file in `/etc/sai/virt/conf.d/` describes one platform `sai-virt` can spawn
 ```
 
 * **name**: The name of the basis VM's libvirt domain (see below).  The VMs spawned from it are named `sai-vm-<name>-<n>`.
-* **platform**: The sai platform string the VMs build for; it must match the platform `name` in the basis VM's sai-builder conf.  If not given, `name` is used.
+* **platform**: The sai platform strings the VMs build for, as an array; each must match a platform `name` in the basis VM's sai-builder conf.  When the builder offers several platforms, list them all here, and `sai-virt` spawns VMs from this basis VM for tasks on any of them.  A single string is fine for just one platform.  If not given, `name` is used.
+
+  Eg, for a basis VM whose builder offers two platforms:
+
+```json
+{
+        "name":         "fedora44",
+        "platform":     [ "linux-fedora44/x86_64-amd/gcc",
+                          "linux-fedora44/x86_64-amd/llvm" ],
+        "base_image":   "/var/lib/libvirt/images/Fedora-Server-Guest-Generic-44-1.7.x86_64.qcow2",
+        "overlay_size": "40G"
+}
+```
 * **base_image**: The basis VM's disk image.  This must be *exactly* the path in the `<source file='...'/>` of the basis domain's disk, see section 4.
 * **overlay_size**: The size of the disk the spawned VMs see, eg `40G` (default `20G`).  It should be at least the virtual size of `base_image`.
 
@@ -288,7 +300,7 @@ Still on the host, create a file for it in `/etc/sai/virt/conf.d/`, eg `/etc/sai
 ```
 
 * **name**: the basis VM's name, exactly as `virsh list` shows it.
-* **platform**: exactly the platform `name` in the basis VM's builder conf.
+* **platform**: exactly the platform `name` in the basis VM's builder conf, or an array of them all if the builder offers several (see section 2).
 * **base_image**: exactly the path from `source file='...'`.  If it differs at all, `sai-virt` refuses to spawn, and logs the paths the basis VM does have.
 * **overlay_size**: at least the virtual size of the basis image (what you resized it to in 3.1).
 

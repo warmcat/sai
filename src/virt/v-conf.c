@@ -19,6 +19,7 @@
 static const char * const paths_plat[] = {
 	"name",
 	"platform",
+	"platform[]",
 	"base_image",
 	"overlay_size",
 };
@@ -26,6 +27,7 @@ static const char * const paths_plat[] = {
 enum {
 	VJ_NAME,
 	VJ_PLATFORM,
+	VJ_PLATFORM_ARRAY,
 	VJ_BASE_IMAGE,
 	VJ_OVERLAY_SIZE,
 };
@@ -49,8 +51,20 @@ saiv_conf_plat_cb(struct lejp_ctx *ctx, char reason)
 
 	if (reason == LEJPCB_OBJECT_END && ctx->path_match == 0) {
 		if (v->plat && v->plat->name[0] && v->plat->base_image[0]) {
+			int n;
+
+			if (!v->plat->count_platforms)
+				lws_strncpy(v->plat->platforms[
+					    v->plat->count_platforms++],
+					    v->plat->name,
+					    sizeof(v->plat->platforms[0]));
+
 			lws_dll2_add_tail(&v->plat->list, &virt.plat_owner);
-			lwsl_notice("Added platform %s (base %s)\n", v->plat->name, v->plat->base_image);
+			lwsl_notice("Added basis VM %s (base %s)\n",
+				    v->plat->name, v->plat->base_image);
+			for (n = 0; n < v->plat->count_platforms; n++)
+				lwsl_notice("  offering platform %s\n",
+					    v->plat->platforms[n]);
 			v->plat = NULL;
 		} else if (v->plat) {
 			lwsl_err("Platform definition missing name or base_image\n");
@@ -66,7 +80,18 @@ saiv_conf_plat_cb(struct lejp_ctx *ctx, char reason)
 			lws_strncpy(v->plat->name, ctx->buf, sizeof(v->plat->name));
 			break;
 		case VJ_PLATFORM:
-			lws_strncpy(v->plat->platform, ctx->buf, sizeof(v->plat->platform));
+		case VJ_PLATFORM_ARRAY:
+			/* either one platform string, or an array of them */
+			if (v->plat->count_platforms == SAIV_MAX_PLATFORMS) {
+				lwsl_err("%s: %s: more than %d platforms, "
+					 "ignoring %s\n", __func__,
+					 v->plat->name, SAIV_MAX_PLATFORMS,
+					 ctx->buf);
+				break;
+			}
+			lws_strncpy(v->plat->platforms[
+				    v->plat->count_platforms++], ctx->buf,
+				    sizeof(v->plat->platforms[0]));
 			break;
 		case VJ_BASE_IMAGE:
 			lws_strncpy(v->plat->base_image, ctx->buf, sizeof(v->plat->base_image));

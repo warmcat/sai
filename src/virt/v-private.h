@@ -40,10 +40,18 @@ typedef struct sai_virt_ops {
 /* retry interval for a VM the hypervisor didn't confirm destroyed */
 #define SAIV_DESTROY_RETRY_US		(10 * LWS_US_PER_SEC)
 
+/* the most sai platforms one basis VM's builder can offer */
+#define SAIV_MAX_PLATFORMS		8
+
 typedef struct saiv_plat {
 	lws_dll2_t		list;
 	char			name[64];
-	char			platform[128];
+	/*
+	 * The sai platforms the builder in the basis VM offers, so every VM
+	 * spawned from it does too.  If the conf gives none, it's just name.
+	 */
+	char			platforms[SAIV_MAX_PLATFORMS][128];
+	int			count_platforms;
 	char			base_image[128];
 	char			overlay_size[32];
 
