@@ -1006,6 +1006,33 @@ sais_rej_is_stale(sqlite3 *pdb, const sai_rejection_t *rej, int *build_step)
 }
 
 /*
+ * When the task's latest run started, from its row: set when its first step
+ * was accepted, see SAI_TASK_REASON_ACCEPTED.  0 when it isn't known.
+ */
+
+static uint64_t
+sais_task_started(struct vhd *vhd, const char *task_uuid)
+{
+	char event_uuid[33], esc[129], q[256];
+	uint64_t started = 0;
+	sqlite3 *pdb = NULL;
+
+	sai_task_uuid_to_event_uuid(event_uuid, task_uuid);
+	if (sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
+				     vhd->sqlite3_path_lhs, event_uuid, 0,
+				     &pdb))
+		return 0;
+
+	lws_sql_purify(esc, task_uuid, sizeof(esc));
+	lws_snprintf(q, sizeof(q), "select started from tasks where "
+		     "uuid='%s' order by run desc limit 1", esc);
+	sqlite3_exec(pdb, q, sai_sql3_get_uint64_cb, &started, NULL);
+	sai_event_db_close(&vhd->sqlite3_cache, &pdb);
+
+	return started;
+}
+
+/*
  * "reject" packet from the builder is actually a disposition about the
  * offered task, it can also indicate ACCEPTED.
  */
@@ -1302,9 +1329,25 @@ sais_process_rej(struct vhd *vhd, struct pss *pss,
 			sais_planner_task_ended(vhd, rej->task_uuid,
 						n == SAIES_FAIL);
 
-		if (sais_set_task_state(vhd, rej->task_uuid, n, 0,
-					lws_now_secs() - pss->first_log_timestamp))
-			lwsl_notice("%s: task state update failed, possibly event deleted\n", __func__);
+		/*
+		 * How long the run has taken, from when its first step was
+		 * accepted: from the task's row, not this connection's, which
+		 * only knows of the first steps accepted on it.  A task that
+		 * finished after the server restarted under it, or beside
+		 * another task on the same builder, had its duration counted
+		 * from 0 or from the other task's start.
+		 */
+		{
+			uint64_t started = sais_task_started(vhd,
+							     rej->task_uuid);
+
+			if (sais_set_task_state(vhd, rej->task_uuid, n, 0,
+						started ? lws_now_secs() -
+							  started : 0))
+				lwsl_notice("%s: task state update failed, "
+					    "possibly event deleted\n",
+					    __func__);
+		}
 
 		if (n == SAIES_STEP_SUCCESS)
 			do_remove_uuid = 0;
