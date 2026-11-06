@@ -934,17 +934,17 @@ saib_can_accept_task(struct sai_plat_server *spm, sai_task_t *task,
 	if (builder.ram_oom_kib && (builder.ram_oom_kib * 9) / 10 < whole)
 		whole = (builder.ram_oom_kib * 9) / 10;
 
-	if (builder.one_shot_active) {
-		if (!builder.one_shot_task_uuid[0]) {
-			lws_strncpy(builder.one_shot_task_uuid, task->uuid,
-				    sizeof(builder.one_shot_task_uuid));
-			lwsl_notice("%s: locked one-shot affinity to task %s\n",
-				    __func__, builder.one_shot_task_uuid);
-		} else if (strcmp(builder.one_shot_task_uuid, task->uuid)) {
-			lwsl_notice("%s: reject task %s: one-shot affinity locked to %s\n",
-				    __func__, task->uuid, builder.one_shot_task_uuid);
-			return 1;
-		}
+	/*
+	 * An ephemeral builder exists for one task, or one event: the one it
+	 * took, so the affinity is locked when a task is accepted, below.
+	 * Here we only hold it to what it already took.
+	 */
+
+	if (builder.one_shot_active && builder.one_shot_task_uuid[0] &&
+	    strcmp(builder.one_shot_task_uuid, task->uuid)) {
+		lwsl_notice("%s: reject task %s: one-shot affinity locked to %s\n",
+			    __func__, task->uuid, builder.one_shot_task_uuid);
+		return 1;
 	}
 
 	if (sp->powering_down) {
@@ -953,17 +953,11 @@ saib_can_accept_task(struct sai_plat_server *spm, sai_task_t *task,
 		return 1;
 	}
 
-	if (builder.event_affinity_active) {
-		if (!builder.event_affinity[0]) {
-			lws_strncpy(builder.event_affinity, task->event_uuid,
-				    sizeof(builder.event_affinity));
-			lwsl_notice("%s: locked affinity to event %s\n",
-				    __func__, builder.event_affinity);
-		} else if (strcmp(builder.event_affinity, task->event_uuid)) {
-			lwsl_notice("%s: reject task %s: affinity locked to %s\n",
-				    __func__, task->uuid, builder.event_affinity);
-			return 1;
-		}
+	if (builder.event_affinity_active && builder.event_affinity[0] &&
+	    strcmp(builder.event_affinity, task->event_uuid)) {
+		lwsl_notice("%s: reject task %s: affinity locked to %s\n",
+			    __func__, task->uuid, builder.event_affinity);
+		return 1;
 	}
 
 	saib_idletask_yielding_res(&yield_ram_kib, &yield_disk_kib);
@@ -2494,6 +2488,28 @@ saib_consider_allocating_task(struct sai_plat_server *spm, lws_struct_args_t *a,
 	ns->res_disk_kib		 = task->est_disk_kib;
 	builder.ram_reserved_kib	+= ns->res_ram_kib;
 	builder.disk_reserved_kib	+= ns->res_disk_kib;
+
+	/*
+	 * An ephemeral builder is for one task, or one event: this one, now
+	 * we took it.  Locking on the first offer instead, before the checks
+	 * above, had a one-shot VM that refused that offer for its memory
+	 * refusing everything else as "affinity locked" to a task it never
+	 * ran, then leaving with nothing done, every boot.
+	 */
+
+	if (builder.one_shot_active && !builder.one_shot_task_uuid[0]) {
+		lws_strncpy(builder.one_shot_task_uuid, task->uuid,
+			    sizeof(builder.one_shot_task_uuid));
+		lwsl_notice("%s: locked one-shot affinity to task %s\n",
+			    __func__, builder.one_shot_task_uuid);
+	}
+
+	if (builder.event_affinity_active && !builder.event_affinity[0]) {
+		lws_strncpy(builder.event_affinity, task->event_uuid,
+			    sizeof(builder.event_affinity));
+		lwsl_notice("%s: locked affinity to event %s\n",
+			    __func__, builder.event_affinity);
+	}
 
 	if (saib_queue_task_status_update(sp, spm, task, 0, SAI_TASK_REASON_ACCEPTED))
 		goto bail;
