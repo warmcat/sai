@@ -39,6 +39,13 @@ typedef struct sai_virt_ops {
 #define SAIV_WATCH_INTERVAL_US		(15 * LWS_US_PER_SEC)
 /* retry interval for a VM the hypervisor didn't confirm destroyed */
 #define SAIV_DESTROY_RETRY_US		(10 * LWS_US_PER_SEC)
+/*
+ * After a VM leaves without having had any work, with tasks for its platform
+ * still unmet, the platform isn't spawned for again for this long, doubling
+ * for each round of VMs that does the same, up to the max
+ */
+#define SAIV_LEFT_EMPTY_HOLD_US		(30 * LWS_US_PER_SEC)
+#define SAIV_LEFT_EMPTY_HOLD_MAX_US	(15 * 60 * LWS_US_PER_SEC)
 
 /* the most sai platforms one basis VM's builder can offer */
 #define SAIV_MAX_PLATFORMS		8
@@ -57,6 +64,14 @@ typedef struct saiv_plat {
 
 	int			wait_magnification;
 
+	/*
+	 * Rounds of VMs in a row that left without ever having work, and until
+	 * when we don't spawn another for it because of them, see
+	 * saiv_vm_left_empty()
+	 */
+	int			left_empty;
+	lws_usec_t		hold_until_us;
+
 	lws_dll2_owner_t	vm_owner;
 } saiv_plat_t;
 
@@ -67,6 +82,8 @@ typedef struct saiv_vm {
 	int			vm_index;
 	/* address we last saw its builder use, "" until it asks /whoami */
 	char			ip[48];
+	/* sai-server has listed its builder as having work */
+	char			had_work;
 	lws_sorted_usec_list_t	sul_timeout;
 	lws_sorted_usec_list_t	sul_destroy;
 } saiv_vm_t;
@@ -139,5 +156,8 @@ saiv_watch_cb(lws_sorted_usec_list_t *sul);
 
 void
 saiv_try_spawn(void);
+
+void
+saiv_vm_left_empty(saiv_vm_t *vm);
 
 #endif

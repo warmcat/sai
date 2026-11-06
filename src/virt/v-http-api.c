@@ -235,6 +235,9 @@ callback_virt_http(struct lws *wsi, enum lws_callback_reasons reason,
 				/* builder must not wait for a power-off that won't come */
 				return saiv_http_reply_text(wsi, "NAK: not your VM");
 
+			/* did it get anything from being spawned? */
+			saiv_vm_left_empty(vm);
+
 			/* Delay destruction by 2s so sai-builder can cleanly flush its TCP FIN to sai-server */
 			lws_sul_schedule(virt.context, 0, &vm->sul_destroy,
 					 saiv_vm_destroy_cb, 2 * LWS_US_PER_SEC);

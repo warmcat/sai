@@ -145,6 +145,124 @@ saiv_plat_offers(const saiv_plat_t *vp, const char *platform)
 }
 
 /*
+ * A VM that asks to be destroyed without sai-server ever having listed its
+ * builder as having work, while there are still unmet tasks for its platform,
+ * got nothing from being spawned, and the next one from the same basis VM
+ * won't do any better while whatever stopped it is still so: a builder in
+ * the image refusing the pending tasks for their memory had eight fedora44
+ * VMs booting, refusing, leaving and being replaced, a thousand boots an
+ * hour, since the demand they never met was still there each time one left.
+ *
+ * So it holds its platform back from the wheel, for 30s the first time and
+ * twice as long each round after, up to 15 minutes: the VMs of a round all
+ * leave within a few seconds of each other, and count once.  The first VM
+ * of the platform seen with work ends it.  A platform held back just isn't
+ * spawned for: the watch retries every 15s, so the hold ending is noticed by
+ * itself.
+ *
+ * A VM that leaves empty with nothing left unmet for its platform did
+ * nothing wrong: the work was cancelled, or another builder took it while
+ * this one booted.  That doesn't count.
+ */
+
+static int
+saiv_plat_has_unmet(const saiv_plat_t *vp)
+{
+	const sai_platform_pending_tasks_t *pt = virt.pending_tasks;
+
+	if (!pt)
+		return 0;
+
+	lws_start_foreach_dll(struct lws_dll2 *, p, pt->tasks.head) {
+		const sai_platform_pending_task_t *t = lws_container_of(p,
+					sai_platform_pending_task_t, list);
+
+		if (t->unmet && saiv_plat_offers(vp, t->plat))
+			return 1;
+	} lws_end_foreach_dll(p);
+
+	return 0;
+}
+
+void
+saiv_vm_left_empty(saiv_vm_t *vm)
+{
+	saiv_plat_t *vp = vm->plat;
+	lws_usec_t hold = SAIV_LEFT_EMPTY_HOLD_US, now = lws_now_usecs();
+	int n;
+
+	if (vm->had_work) {
+		vp->left_empty = 0;
+		vp->hold_until_us = 0;
+		return;
+	}
+
+	if (!saiv_plat_has_unmet(vp))
+		return;
+
+	/* another of the round that's already holding it */
+	if (vp->hold_until_us && now < vp->hold_until_us)
+		return;
+
+	vp->left_empty++;
+	for (n = 1; n < vp->left_empty && hold < SAIV_LEFT_EMPTY_HOLD_MAX_US; n++)
+		hold *= 2;
+	if (hold > SAIV_LEFT_EMPTY_HOLD_MAX_US)
+		hold = SAIV_LEFT_EMPTY_HOLD_MAX_US;
+
+	vp->hold_until_us = now + hold;
+
+	lwsl_notice("%s: %s left without ever having work, with tasks for %s "
+		    "still unmet, round %d: not spawning another for it for "
+		    "%ds\n", __func__, vm->name, vp->name, vp->left_empty,
+		    (int)(hold / LWS_US_PER_SEC));
+}
+
+/*
+ * Note which of our VMs sai-server's report lists as having work, for when
+ * they leave.  A report can catch the moment between a task being offered to
+ * a builder, which binds it, and its refusal, which unbinds it: that only
+ * ends a hold early, for one more spawn.
+ */
+
+static void
+saiv_note_vms_with_work(const sai_platform_pending_tasks_t *pt)
+{
+	lws_start_foreach_dll(struct lws_dll2 *, p, pt->tasks.head) {
+		const sai_platform_pending_task_t *t = lws_container_of(p,
+					sai_platform_pending_task_t, list);
+		saiv_plat_t *vp = NULL;
+
+		lws_start_foreach_dll(struct lws_dll2 *, d, virt.plat_owner.head) {
+			saiv_plat_t *vp1 = lws_container_of(d, saiv_plat_t, list);
+
+			if (saiv_plat_offers(vp1, t->plat)) {
+				vp = vp1;
+				break;
+			}
+		} lws_end_foreach_dll(d);
+
+		if (!vp)
+			continue;
+
+		lws_start_foreach_dll(struct lws_dll2 *, v, vp->vm_owner.head) {
+			saiv_vm_t *vm = lws_container_of(v, saiv_vm_t, list);
+
+			if (vm->had_work || !saiv_vm_is_busy(vm, t))
+				continue;
+
+			vm->had_work = 1;
+			if (vp->left_empty) {
+				lwsl_notice("%s: %s has work: %s spawns again\n",
+					    __func__, vm->name, vp->name);
+				vp->left_empty = 0;
+				vp->hold_until_us = 0;
+			}
+		} lws_end_foreach_dll(v);
+	} lws_end_foreach_dll(p);
+}
+
+/*
  * How many more VMs the pending task entry wants from us, and for which of our
  * platforms.
  *
@@ -174,6 +292,11 @@ saiv_plat_demand(const sai_platform_pending_task_t *t, saiv_plat_t **pvp)
 	} lws_end_foreach_dll(d);
 
 	if (!*pvp)
+		return 0;
+
+	/* its last VMs left without having work: not another one yet */
+	if ((*pvp)->hold_until_us &&
+	    lws_now_usecs() < (*pvp)->hold_until_us)
 		return 0;
 
 	lws_start_foreach_dll(struct lws_dll2 *, v, (*pvp)->vm_owner.head) {
@@ -363,6 +486,7 @@ saiv_server_rx(void *userobj, const uint8_t *buf, size_t len, int flags)
 		virt.pending_tasks = pt;
 		g->a.ac = NULL;
 
+		saiv_note_vms_with_work(pt);
 		saiv_try_spawn();
 	}
 
