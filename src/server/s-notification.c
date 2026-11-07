@@ -253,6 +253,96 @@ sai_tuple_compare(const char *req, size_t req_len, const char *plat)
 }
 
 /*
+ * Does the configuration we're at in the saifile (sn->t, sn->explicit_platforms)
+ * apply to this platform for this push?  Both passes over the platforms, the
+ * one checking the string substitutions and the one creating the tasks, have
+ * to agree about this.
+ */
+
+static int
+sai_saifile_config_applies(const sai_notification_t *sn,
+			   const sai_platform_t *pl)
+{
+	struct lws_tokenize ts;
+	int match = 0;
+	char not = 0;
+
+	/*
+	 * The configuration restricts itself to only existing on certain
+	 * branches?
+	 */
+
+	if (sn->t.branches[0]) {
+		char ref[256];
+
+		lws_snprintf(ref, sizeof(ref), "refs/heads/%s", sn->t.branches);
+
+		if (strcmp(ref, sn->e.ref)) {
+			lwsl_notice("%s: config %s skipped as only applies to "
+				    "%s not %s\n", __func__, sn->t.taskname,
+				    ref, sn->e.ref);
+			return 0;
+		}
+	}
+
+	if (!pl->nondefault)
+		/*
+		 * If it's a default platform, then match by default
+		 */
+		match = 1;
+
+	if (!sn->explicit_platforms[0])
+		return match;
+
+	/*
+	 * If the configuration gives explicit platforms, we have to filter
+	 * the platform against the comma-separated list.
+	 *
+	 * "none" - don't match any plats just because they are default
+	 *
+	 * "not plat" - disallow specific plat "plat", implies you're not
+	 *		using "none"
+	 *
+	 * "plat" - allow specific plat "plat"
+	 */
+
+	memset(&ts, 0, sizeof(ts));
+	ts.start = (char *)sn->explicit_platforms;
+	ts.len = strlen(ts.start);
+	ts.flags = LWS_TOKENIZE_F_DOT_NONTERM |
+		   LWS_TOKENIZE_F_SLASH_NONTERM |
+		   LWS_TOKENIZE_F_MINUS_NONTERM;
+
+	do {
+		ts.e = (int8_t)lws_tokenize(&ts);
+		if (ts.e != LWS_TOKZE_TOKEN)
+			continue;
+
+		if (!strncmp(ts.token, "none", ts.token_len)) {
+			not = 0;
+			match = 0;
+			continue;
+		}
+		if (!strncmp(ts.token, "not", ts.token_len)) {
+			not = 1;
+			continue;
+		}
+		/*
+		 * We need to check with per-slash minimal matching, ie,
+		 * "linux" matches "linux-ubuntu/x86_64/gcc"
+		 */
+		if (!sai_tuple_compare(ts.token, ts.token_len, pl->name)) {
+			match = !not;
+			if (match)
+				break;
+		}
+		not = 0;
+	} while (ts.e > 0);
+
+	return match;
+}
+
+/*
  * We parse the saifile JSON
  *
  * The backdrop of this is the remote's hook that's letting us know all this
@@ -329,118 +419,33 @@ sai_saifile_lejp_cb(struct lejp_ctx *ctx, char reason)
 			sai_platform_t *pl =
 				lws_container_of(p, sai_platform_t, list);
 			size_t used_in, used_out;
-			struct lws_tokenize ts;
-			int n, match = 0;
 			lws_strexp_t sx;
+			int n;
 
-			if (!pl->nondefault)
-				/*
-				 * If it's a default platform, then match
-				 * by default
-				 */
-				match = 1;
+			if (!sai_saifile_config_applies(sn, pl))
+				continue;
 
 			/*
-			 * The configuration restricts itself to only
-			 * existing on certain branches?
+			 * The platform build string (pl->build) is the base,
+			 * with optional entries like ${cmake} that are filled
+			 * in with the corresponding info from the specific
+			 * configuration's "cmake" entry (sn->t.cmake)...
+			 *
+			 * sn->t.build becomes the string-substituted copy that
+			 * is serialized
 			 */
 
-			if (sn->t.branches[0]) {
-				char ref[256];
+			lws_strexp_init(&sx, sn, exp_cmake, sn->t.build,
+					sizeof(sn->t.build));
 
-				lws_snprintf(ref, sizeof(ref), "refs/heads/%s", sn->t.branches);
-
-				if (strcmp(ref, sn->e.ref)) {
-					lwsl_notice("%s: config %s skipped as only applies to %s not %s\n",
-							__func__, sn->t.taskname, ref, sn->e.ref);
-					goto next_plat;
-				}
+			n = lws_strexp_expand(&sx, pl->build, strlen(pl->build),
+					      &used_in, &used_out);
+			if (n != LSTRX_DONE) {
+				lwsl_notice("%s: strsubst fail n=%d %s %s\n",
+					    __func__, n, pl->build,
+					    sn->t.cmake);
+				return -1;
 			}
-
-			if (sn->explicit_platforms[0]) {
-				char not = 0;
-
-				/*
-				 * If the configuration gives explicit
-				 * platforms, we have to filter the platform
-				 * against the comma-separated list.
-				 *
-				 * "none" - don't match any plats just because
-				 *	    they are default
-				 *
-				 * "not plat" - disallow specific plat "plat",
-				 *		implies you're not using "none"
-				 *
-				 * "plat" - allow specific plat "plat"
-				 */
-				memset(&ts, 0, sizeof(ts));
-				ts.start = (char *)sn->explicit_platforms;
-				ts.len = strlen(ts.start);
-				ts.flags = LWS_TOKENIZE_F_DOT_NONTERM |
-					   LWS_TOKENIZE_F_SLASH_NONTERM |
-					   LWS_TOKENIZE_F_MINUS_NONTERM;
-				do {
-					ts.e = (int8_t)lws_tokenize(&ts);
-					if (ts.e != LWS_TOKZE_TOKEN)
-						continue;
-
-			//		lwsl_notice("%s: check %.*s\n", __func__,
-			//			    (int)ts.token_len, ts.token);
-
-					if (!strncmp(ts.token, "none",
-						     ts.token_len)) {
-						not = 0;
-						match = 0;
-						continue;
-					}
-					if (!strncmp(ts.token, "not",
-						     ts.token_len)) {
-						not = 1;
-						continue;
-					}
-					/*
-					 * We need to check with per-slash
-					 * minimal matching, ie, "linux"
-					 * matches "linux-ubuntu/x86_64/gcc"
-					 */
-					if (!sai_tuple_compare(ts.token,
-						     ts.token_len, pl->name)) {
-						match = !not;
-						if (match)
-							break;
-					}
-					not = 0;
-				} while (ts.e > 0);
-			}
-
-			if (match) {
-
-				/*
-				 * The platform build string (pl->build) is the
-				 * base, with optional entries like ${cmake}
-				 * that are filled in with the corresponding
-				 * info from the specific configuration's
-				 * "cmake" entry (sn->t.cmake)...
-				 *
-				 * sn->t.build becomes the string-substituted
-				 * copy that is serialized
-				 */
-
-				lws_strexp_init(&sx, sn, exp_cmake, sn->t.build,
-						sizeof(sn->t.build));
-
-				n = lws_strexp_expand(&sx, pl->build,
-						      strlen(pl->build),
-						      &used_in, &used_out);
-				if (n != LSTRX_DONE) {
-					lwsl_notice("%s: strsubst fail n=%d %s %s\n",
-						    __func__, n, pl->build,
-						    sn->t.cmake);
-					return -1;
-				}
-			}
-
-next_plat: ;
 
 		} lws_end_foreach_dll(p);
 
@@ -465,125 +470,65 @@ next_plat: ;
 			sai_platform_t *pl =
 				lws_container_of(p, sai_platform_t, list);
 			size_t used_in, used_out;
-			struct lws_tokenize ts;
-			int n, match = 0;
 			lws_strexp_t sx;
+			int n;
 
-			if (!pl->nondefault)
-				/*
-				 * If it's a nondefault platform, then match
-				 * by default
-				 */
-				match = 1;
+			if (!sai_saifile_config_applies(sn, pl))
+				continue;
 
-			if (sn->explicit_platforms[0]) {
-				char not = 0;
+			/*
+			 * For this platform, we want to create a task
+			 * associated with this event.  Tasks and logs
+			 * associated with an event go in an event-
+			 * specific database file for scalability.
+			 */
 
-				/*
-				 * If the configuration gives explicit
-				 * platforms, we have to filter the platform
-				 * against the comma-separated list.
-				 *
-				 * "none" - don't match any plats just because
-				 *	    they are default
-				 *
-				 * "not plat" - disallow specific plat "plat",
-				 *		implies you're not using "none"
-				 *
-				 * "plat" - allow specific plat "plat"
-				 */
+			lws_strexp_init(&sx, sn, exp_cmake, sn->t.build,
+					sizeof(sn->t.build));
 
-				memset(&ts, 0, sizeof(ts));
-				ts.start = (char *)sn->explicit_platforms;
-				ts.len = strlen(ts.start);
-				ts.flags = LWS_TOKENIZE_F_DOT_NONTERM |
-					   LWS_TOKENIZE_F_SLASH_NONTERM |
-					   LWS_TOKENIZE_F_MINUS_NONTERM;
-
-				do {
-					ts.e = (int8_t)lws_tokenize(&ts);
-					if (ts.e != LWS_TOKZE_TOKEN)
-						continue;
-
-			//		lwsl_notice("%s: check %.*s\n", __func__,
-			//			    (int)ts.token_len, ts.token);
-
-					if (!strncmp(ts.token, "none",
-						     ts.token_len)) {
-						not = 0;
-						match = 0;
-						continue;
-					}
-					if (!strncmp(ts.token, "not",
-						     ts.token_len)) {
-						not = 1;
-						continue;
-					}
-					if (!sai_tuple_compare(ts.token,
-						     ts.token_len, pl->name)) {
-						match = !not;
-						if (match)
-							break;
-					}
-					not = 0;
-				} while (ts.e > 0);
+			n = lws_strexp_expand(&sx, pl->build,
+					      strlen(pl->build),
+					      &used_in, &used_out);
+			if (n != LSTRX_DONE) {
+				lwsl_notice("%s: strsubst failed %s %s\n",
+					    __func__, pl->build,
+					    sn->t.cmake);
+				sqlite3_exec(pdb, "END TRANSACTION", NULL, NULL, &err);
+				if (err)
+					sqlite3_free(err);
+				sai_event_db_close(&pss->vhd->sqlite3_cache, &pdb);
+				return -1;
 			}
 
-			if (match) {
-				/*
-				 * For this platform, we want to create a task
-				 * associated with this event.  Tasks and logs
-				 * associated with an event go in an event-
-				 * specific database file for scalability.
-				 */
+			lws_strncpy(pss->sn.t.platform, pl->name,
+				    sizeof(pss->sn.t.platform));
 
-				lws_strexp_init(&sx, sn, exp_cmake, sn->t.build,
-						sizeof(sn->t.build));
+			/*
+			 * Mint the uuids / nonces and create the task
+			 * in the event-specific database
+			 */
+			pss->sn.t.idle = 0;
+			if (sais_task_insert(lws_get_context(pss->wsi),
+					     pdb, &pss->sn.e, &pss->sn.t,
+					     pss->sn.event_task_index++) < 0)
+				goto insert_fail;
 
-				n = lws_strexp_expand(&sx, pl->build,
-						      strlen(pl->build),
-						      &used_in, &used_out);
-				if (n != LSTRX_DONE) {
-					lwsl_notice("%s: strsubst failed %s %s\n",
-						    __func__, pl->build,
-						    sn->t.cmake);
-					sqlite3_exec(pdb, "END TRANSACTION", NULL, NULL, &err);
-					if (err)
-						sqlite3_free(err);
-					sai_event_db_close(&pss->vhd->sqlite3_cache, &pdb);
-					return -1;
-				}
+			/*
+			 * ... and the idle tasks ("lanes") the
+			 * configuration asks for on this platform, if
+			 * any.  They are the same task, but only run
+			 * later in idle time, see s-idle.c
+			 */
 
-				lws_strncpy(pss->sn.t.platform, pl->name,
-					    sizeof(pss->sn.t.platform));
-
-				/*
-				 * Mint the uuids / nonces and create the task
-				 * in the event-specific database
-				 */
-				pss->sn.t.idle = 0;
+			for (n = 0; n < sn->idle_lanes; n++) {
+				pss->sn.t.idle = 1;
 				if (sais_task_insert(lws_get_context(pss->wsi),
 						     pdb, &pss->sn.e, &pss->sn.t,
 						     pss->sn.event_task_index++) < 0)
 					goto insert_fail;
-
-				/*
-				 * ... and the idle tasks ("lanes") the
-				 * configuration asks for on this platform, if
-				 * any.  They are the same task, but only run
-				 * later in idle time, see s-idle.c
-				 */
-
-				for (n = 0; n < sn->idle_lanes; n++) {
-					pss->sn.t.idle = 1;
-					if (sais_task_insert(lws_get_context(pss->wsi),
-							     pdb, &pss->sn.e, &pss->sn.t,
-							     pss->sn.event_task_index++) < 0)
-						goto insert_fail;
-					sn->e.idle++;
-				}
-				pss->sn.t.idle = 0;
+				sn->e.idle++;
 			}
+			pss->sn.t.idle = 0;
 
 		} lws_end_foreach_dll(p);
 
