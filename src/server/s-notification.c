@@ -267,6 +267,13 @@ sai_saifile_config_applies(const sai_notification_t *sn,
 	int match = 0;
 	char not = 0;
 
+	if (sn->only_platform)
+		/*
+		 * A casual task was asked for on exactly this platform,
+		 * whatever the configuration selects for a push
+		 */
+		return !strcmp(pl->name, sn->only_platform);
+
 	/*
 	 * The configuration restricts itself to only existing on certain
 	 * branches?
@@ -278,9 +285,9 @@ sai_saifile_config_applies(const sai_notification_t *sn,
 		lws_snprintf(ref, sizeof(ref), "refs/heads/%s", sn->t.branches);
 
 		if (strcmp(ref, sn->e.ref)) {
-			lwsl_notice("%s: config %s skipped as only applies to "
-				    "%s not %s\n", __func__, sn->t.taskname,
-				    ref, sn->e.ref);
+			lwsl_info("%s: config %s skipped as only applies to "
+				  "%s not %s\n", __func__, sn->t.taskname,
+				  ref, sn->e.ref);
 			return 0;
 		}
 	}
@@ -400,10 +407,18 @@ sai_saifile_lejp_cb(struct lejp_ctx *ctx, char reason)
 		/*
 		 * We're at the testname part of "testname" : { }
 		 */
-		if (pss->dry) {
-			sn->t.taskname[0] = '\0';
 
-			return 0;
+		if (sn->only_taskname) {
+			/*
+			 * A casual task wants just the one configuration, and
+			 * only the task itself, not any idle lanes
+			 */
+			if (strcmp(sn->t.taskname, sn->only_taskname)) {
+				sn->t.taskname[0] = '\0';
+
+				return 0;
+			}
+			sn->idle_lanes = 0;
 		}
 
 		/*
@@ -412,7 +427,9 @@ sai_saifile_lejp_cb(struct lejp_ctx *ctx, char reason)
 		 * check the string subst for all of them is OK...
 		 */
 
-		lwsl_notice("%s: Creating task entries for notification\n", __func__);
+		if (!pss->dry)
+			lwsl_notice("%s: Creating task entries for %s\n",
+				    __func__, sn->t.taskname);
 
 		lws_start_foreach_dll(struct lws_dll2 *, p,
 					   pss->platform_owner.head) {
@@ -447,7 +464,17 @@ sai_saifile_lejp_cb(struct lejp_ctx *ctx, char reason)
 				return -1;
 			}
 
+			if (pss->dry)
+				sn->matched++;
+
 		} lws_end_foreach_dll(p);
+
+		if (pss->dry) {
+			/* the tasks are only created on the second pass */
+			sn->t.taskname[0] = '\0';
+
+			return 0;
+		}
 
 		/*
 		 * ...now we know the string handling will go well, create the
@@ -508,10 +535,12 @@ sai_saifile_lejp_cb(struct lejp_ctx *ctx, char reason)
 			 * in the event-specific database
 			 */
 			pss->sn.t.idle = 0;
-			if (sais_task_insert(lws_get_context(pss->wsi),
+			if (sais_task_insert(pss->vhd->context,
 					     pdb, &pss->sn.e, &pss->sn.t,
-					     pss->sn.event_task_index++) < 0)
+					     sn->task_index_base +
+						sn->event_task_index++) < 0)
 				goto insert_fail;
+			sn->matched++;
 
 			/*
 			 * ... and the idle tasks ("lanes") the
@@ -522,9 +551,10 @@ sai_saifile_lejp_cb(struct lejp_ctx *ctx, char reason)
 
 			for (n = 0; n < sn->idle_lanes; n++) {
 				pss->sn.t.idle = 1;
-				if (sais_task_insert(lws_get_context(pss->wsi),
+				if (sais_task_insert(pss->vhd->context,
 						     pdb, &pss->sn.e, &pss->sn.t,
-						     pss->sn.event_task_index++) < 0)
+						     sn->task_index_base +
+							sn->event_task_index++) < 0)
 					goto insert_fail;
 				sn->e.idle++;
 			}
@@ -579,13 +609,11 @@ insert_fail:
 		uint8_t *plb;
 		size_t pnl;
 
-		if (pss->dry) {
-			sn->t.platform[0] = '\0';
-			return 0;
-		}
-
 		/*
-		 * We create a platform object with space for its strings after
+		 * We create a platform object with space for its strings after.
+		 * Both passes collect them, so the dry pass can say if the
+		 * configurations' string substitutions work out on them, see
+		 * sais_saifile_parse()
 		 */
 
 		pnl = strlen(sn->platname);
@@ -599,7 +627,7 @@ insert_fail:
 
 		/*
 		 * Platforms are malloc'd up and added to pss
-		 * .platform_owner
+		 * .platform_owner, until the end of the pass
 		 */
 
 		pl->name = (const char *)plb;
@@ -947,13 +975,92 @@ sai_notification_lejp_cb(struct lejp_ctx *ctx, char reason)
 	return 0;
 }
 
+/*
+ * One pass over a saifile: with pss->dry, just to see that it parses and that
+ * each configuration's string substitutions work out on the platforms it
+ * applies to, otherwise creating the tasks against pss->sn.e.  The platforms
+ * the pass collected are freed at the end of it.
+ */
+
+static int
+sais_saifile_parse(struct pss *pss, const char *saifile, size_t len, int dry)
+{
+	struct lejp_ctx saictx;
+	int m;
+
+	pss->dry = !!dry;
+	pss->sn.matched = 0;
+
+	lejp_construct(&saictx, sai_saifile_lejp_cb, pss, saifile_paths,
+		       LWS_ARRAY_SIZE(saifile_paths));
+	sai_lejp_enable_comments(&saictx);
+	m = lejp_parse(&saictx, (uint8_t *)saifile, (int)len);
+
+	lws_start_foreach_dll_safe(struct lws_dll2 *, p, p1,
+				   pss->platform_owner.head) {
+		lws_dll2_remove(p);
+		free(lws_container_of(p, sai_platform_t, list));
+	} lws_end_foreach_dll_safe(p, p1);
+
+	if (m < 0) {
+		lwsl_notice("%s: saifile JSON %s decode failed '%s' (%d)\n",
+			    __func__, dry ? "dry" : "", lejp_error_to_string(m),
+			    m);
+		return m;
+	}
+
+	return 0;
+}
+
+/*
+ * A casual task's elaboration, see sais_event_casual_task(): a saifile we
+ * stored with a push, but only for one configuration on exactly one platform,
+ * into the event e (which must exist for the !dry case), its tasks numbered
+ * from index_base.
+ *
+ * Returns how many tasks it created, or with dry, would create: 0 if the
+ * saifile doesn't have that configuration or platform.  < 0 if the saifile
+ * is unusable.
+ */
+
+int
+sais_saifile_casual(struct vhd *vhd, const sai_event_t *e, const char *saifile,
+		    size_t len, const char *taskname, const char *platform,
+		    int index_base, int dry)
+{
+	struct pss *pss;
+	int n;
+
+	/*
+	 * The parser works on a notification pss, but only uses its vhd, sn,
+	 * dry and platform_owner members.  sn is large, so heap.
+	 */
+	pss = calloc(1, sizeof(*pss));
+	if (!pss)
+		return -1;
+
+	pss->vhd			= vhd;
+	pss->sn.e			= *e;
+	lws_dll2_clear(&pss->sn.e.list);
+	pss->sn.only_taskname		= taskname;
+	pss->sn.only_platform		= platform;
+	pss->sn.task_index_base		= index_base;
+
+	n = sais_saifile_parse(pss, saifile, len, dry);
+	if (!n)
+		n = pss->sn.matched;
+
+	free(pss);
+
+	return n;
+}
+
 int
 sai_notification_file_upload_cb(void *data, const char *name,
 				const char *filename, char *buf, int len,
 				enum lws_spa_fileupload_states state)
 {
 	struct pss *pss = (struct pss *)data;
-	struct lejp_ctx saictx;
 	lws_dll2_owner_t owner;
 	uint8_t result[64];
 	int m;
@@ -1004,10 +1111,12 @@ sai_notification_file_upload_cb(void *data, const char *name,
 		 * Remember the (repo, ref) -> hash we were just told about,
 		 * for every authenticated notification and before deciding
 		 * whether it gets CI'd: ad-hoc builds resolve "the head of
-		 * this branch" from here.
+		 * this branch" from here, and casual tasks elaborate the
+		 * .sai.json that came with it.
 		 */
 		if (sais_push_record(pss->vhd, pss->sn.e.repo_name,
-				     pss->sn.e.ref, pss->sn.e.hash))
+				     pss->sn.e.ref, pss->sn.e.hash,
+				     pss->sn.saifile, pss->sn.saifile_out_pos))
 			lwsl_warn("%s: unable to record push\n", __func__);
 
 		/*
@@ -1086,18 +1195,11 @@ sai_notification_file_upload_cb(void *data, const char *name,
 			goto saifile_bail;
 		}
 
-		pss->dry = 1;
-		lejp_construct(&saictx, sai_saifile_lejp_cb, pss, saifile_paths,
-			       LWS_ARRAY_SIZE(saifile_paths));
-		sai_lejp_enable_comments(&saictx);
-		m = lejp_parse(&saictx, (uint8_t *)pss->sn.saifile,
-			       (int)pss->sn.saifile_out_pos);
+		m = sais_saifile_parse(pss, pss->sn.saifile,
+				       pss->sn.saifile_out_pos, 1);
 		sai_event_db_close(&pss->vhd->sqlite3_cache, (sqlite3 **)&pss->sn.e.pdb);
-		if (m < 0) {
-			lwsl_notice("%s: saifile JSON 1 decode failed '%s' (%d)\n",
-				    __func__, lejp_error_to_string(m), m);
+		if (m < 0)
 			goto saifile_bail;
-		}
 
 		/* ... then add the 32-char event object in the database ... */
 
@@ -1121,17 +1223,10 @@ sai_notification_file_upload_cb(void *data, const char *name,
 		 * object...
 		 */
 
-		pss->dry = 0;
 		pss->sn.e.idle = 0;
-		lejp_construct(&saictx, sai_saifile_lejp_cb, pss, saifile_paths,
-			       LWS_ARRAY_SIZE(saifile_paths));
-		sai_lejp_enable_comments(&saictx);
-		m = lejp_parse(&saictx, (uint8_t *)pss->sn.saifile,
-			       (int)pss->sn.saifile_out_pos);
-
+		m = sais_saifile_parse(pss, pss->sn.saifile,
+				       pss->sn.saifile_out_pos, 0);
 		if (m < 0) {
-			lwsl_notice("%s: saifile JSON 2 decode failed '%s' (%d)\n",
-				    __func__, lejp_error_to_string(m), m);
 			free(pss->sn.saifile);
 			pss->sn.saifile = NULL;
 			return m;

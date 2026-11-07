@@ -572,12 +572,11 @@ typedef struct sai_event {
 	int				uid;
 	int				sec;
 	/*
-	 * Nonzero for an ad-hoc event: a single-task event seeded from an
-	 * existing task by an admin in the web UI, rather than created by
-	 * a hook notification.  Ad-hoc events are excluded from the
-	 * notification dedupe on hash, from the project head status badge and
-	 * from anything else that treats "newest event" as "state of the
-	 * branch".
+	 * Nonzero for an ad-hoc event, one an admin made in the web UI rather
+	 * than a hook notification: SAI_ADHOC_CLONE, or SAI_ADHOC_CASUAL.
+	 * Ad-hoc events are excluded from the notification dedupe on hash,
+	 * from the project head status badge and from anything else that
+	 * treats "newest event" as "state of the branch".
 	 */
 	int				adhoc;
 	/* how many idle tasks ("lanes") the event has, see sai_task_t .idle */
@@ -1060,6 +1059,23 @@ typedef struct sai_browse_rx_branchlist {
 } sai_browse_rx_branchlist_t;
 
 /*
+ * What kind of ad-hoc event it is, sai_event_t .adhoc
+ */
+enum {
+	SAI_ADHOC_NONE,
+	/*
+	 * A single-task event seeded from an existing task, with its build
+	 * script perhaps edited, see sai_browse_rx_taskclone_t
+	 */
+	SAI_ADHOC_CLONE,
+	/*
+	 * The casual tasks asked for on a scratch push's tree, all in one
+	 * event per push, see sai_casualtask_t
+	 */
+	SAI_ADHOC_CASUAL,
+};
+
+/*
  * Browser -> sai-web -> sai-server: admin asks for a new ad-hoc event with a
  * single task, seeded from an existing task (build dimension, platform, repo
  * and so on are inherited from the seed), but building the head of "ref" as
@@ -1075,6 +1091,40 @@ typedef struct sai_browse_rx_taskclone {
 	char				ref[65];
 	char				build[4096];
 } sai_browse_rx_taskclone_t;
+
+/*
+ * Browser -> sai-web -> sai-server: admin asks for a casual task, the seed
+ * task's configuration on its platform, elaborated from the .sai.json of the
+ * last push to the scratch ("_") branch "ref" of the seed's project.  "hash"
+ * is the head of ref the browser was told about, if it was pushed again since,
+ * the request is refused rather than build something else.
+ *
+ * The casual tasks for one scratch push all go in one SAI_ADHOC_CASUAL event.
+ * If it already has this one, it's given a new try instead, or with "fresh",
+ * all its tries are removed and it starts again.
+ *
+ * "req" is the browser's nonce for the request, the sai_casualresult_t comes
+ * back with it.  See README-adhoc-builds.md.
+ */
+typedef struct sai_casualtask {
+	char				seed_uuid[65];
+	char				ref[65];
+	char				hash[65];
+	char				req[17];
+	int				fresh;
+} sai_casualtask_t;
+
+/*
+ * sai-server -> sai-web -> the browser that sent the sai_casualtask_t: how it
+ * went, as something to show the user
+ */
+typedef struct sai_casualresult {
+	char				req[17];
+	char				event_uuid[33];
+	char				task_uuid[65];
+	char				msg[192];
+	int				ok;
+} sai_casualresult_t;
 
 /* sai-power -> sai-server, tells it that a platform is being powered up */
 typedef struct sai_power_state {
@@ -1340,6 +1390,10 @@ extern const lws_struct_map_t
 	lsm_schema_pcon_control[1],
 	lsm_taskclone[3],
 	lsm_schema_taskclone[1],
+	lsm_casualtask[5],
+	lsm_schema_casualtask[1],
+	lsm_casualresult[5],
+	lsm_schema_casualresult[1],
 	lsm_watcher_rule[6],
 	lsm_watcher_ui_rule[4],
 	lsm_watcher_service[7],

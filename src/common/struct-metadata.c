@@ -348,6 +348,36 @@ const lws_struct_map_t lsm_schema_taskclone[] = {
 						     "com.warmcat.sai.taskclone")
 };
 
+/* browser -> sai-web -> server: casual task on a scratch push's tree */
+
+const lws_struct_map_t lsm_casualtask[] = {
+	LSM_CARRAY	(sai_casualtask_t, seed_uuid,		"seed_uuid"),
+	LSM_CARRAY	(sai_casualtask_t, ref,			"ref"),
+	LSM_CARRAY	(sai_casualtask_t, hash,		"hash"),
+	LSM_CARRAY	(sai_casualtask_t, req,			"req"),
+	LSM_SIGNED	(sai_casualtask_t, fresh,		"fresh"),
+};
+
+const lws_struct_map_t lsm_schema_casualtask[] = {
+	LSM_SCHEMA	(sai_casualtask_t, NULL, lsm_casualtask,
+						     "com.warmcat.sai.casualtask")
+};
+
+/* server -> sai-web -> the browser that asked: how it went */
+
+const lws_struct_map_t lsm_casualresult[] = {
+	LSM_CARRAY	(sai_casualresult_t, req,		"req"),
+	LSM_CARRAY	(sai_casualresult_t, event_uuid,	"event_uuid"),
+	LSM_CARRAY	(sai_casualresult_t, task_uuid,		"task_uuid"),
+	LSM_CARRAY	(sai_casualresult_t, msg,		"msg"),
+	LSM_SIGNED	(sai_casualresult_t, ok,		"ok"),
+};
+
+const lws_struct_map_t lsm_schema_casualresult[] = {
+	LSM_SCHEMA	(sai_casualresult_t, NULL, lsm_casualresult,
+						     "com.warmcat.sai.casualresult")
+};
+
 const lws_struct_map_t lsm_openshell[] = {
 	LSM_CARRAY	(sai_openshell_t, builder_name,	"builder_name"),
 	LSM_CARRAY	(sai_openshell_t, task_uuid,	"task_uuid"),

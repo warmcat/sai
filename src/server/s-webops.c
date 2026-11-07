@@ -227,20 +227,26 @@ sais_eventchange(struct lws_ss_handle *hsrv, const char *event_uuid, int state)
 }
 
 /*
- * Remember the hash most recently pushed for (repo, ref).  Updated for every
- * authenticated hook notification, including scratch refs we don't CI, so an
- * ad-hoc build can be pointed at "the head of this branch as last pushed".
+ * Remember the hash most recently pushed for (repo, ref), and the .sai.json
+ * that came with it, if any.  Updated for every authenticated hook
+ * notification, including scratch refs we don't CI, so an ad-hoc build can be
+ * pointed at "the head of this branch as last pushed", and casual tasks can be
+ * elaborated from its tree.
+ *
+ * The saifile is whatever the pusher put in their tree: it's only stored
+ * here, it's parsed like any other before anything is made from it.
  */
 int
 sais_push_record(struct vhd *vhd, const char *repo_name, const char *ref,
-		 const char *hash)
+		 const char *hash, const char *saifile, size_t saifile_len)
 {
 	sqlite3_stmt *stmt = NULL;
 	int rc;
 
 	if (sqlite3_prepare_v2(vhd->server.pdb,
 			"INSERT OR REPLACE INTO pushes "
-			"(repo_name, ref, hash, created) VALUES (?, ?, ?, ?)",
+			"(repo_name, ref, hash, created, saifile) "
+			"VALUES (?, ?, ?, ?, ?)",
 			-1, &stmt, NULL) != SQLITE_OK) {
 		lwsl_err("%s: prepare failed: %s\n", __func__,
 			 sqlite3_errmsg(vhd->server.pdb));
@@ -251,6 +257,11 @@ sais_push_record(struct vhd *vhd, const char *repo_name, const char *ref,
 	sqlite3_bind_text(stmt, 2, ref, -1, SQLITE_STATIC);
 	sqlite3_bind_text(stmt, 3, hash, -1, SQLITE_STATIC);
 	sqlite3_bind_int64(stmt, 4, (sqlite3_int64)lws_now_secs());
+	if (saifile && saifile_len)
+		sqlite3_bind_blob(stmt, 5, saifile, (int)saifile_len,
+				  SQLITE_STATIC);
+	else
+		sqlite3_bind_null(stmt, 5);
 
 	rc = sqlite3_step(stmt);
 	sqlite3_finalize(stmt);
@@ -400,7 +411,7 @@ sais_event_clone_task(struct vhd *vhd, const sai_browse_rx_taskclone_t *tc)
 		    sizeof(ev.repo_weburl));
 	lws_strncpy(ev.ref, tc->ref, sizeof(ev.ref));
 	ev.sec = seed_e->sec;
-	ev.adhoc = 1;
+	ev.adhoc = SAI_ADHOC_CLONE;
 
 	if (sais_push_lookup(vhd, ev.repo_name, ev.ref, ev.hash,
 			     sizeof(ev.hash))) {
@@ -477,6 +488,402 @@ sais_event_clone_task(struct vhd *vhd, const sai_browse_rx_taskclone_t *tc)
 
 bail:
 	free(t);
+	lwsac_free(&ac_task);
+	lwsac_free(&ac_ev);
+
+	return r;
+}
+
+/*
+ * Tell the sai-webs how a casual task request went.  Only the browser that
+ * sent the request's nonce is told, by its sai-web.
+ */
+void
+sais_casualresult(struct lws_ss_handle *hsrv, const sai_casualresult_t *res)
+{
+	char buf[LWS_PRE + 1536], *start = buf + LWS_PRE, *p = start,
+	     *end = buf + sizeof(buf), esc[1200];
+	lws_wsmsg_info_t info;
+
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			  "{\"schema\":\"com.warmcat.sai.casualresult\","
+			  "\"req\":\"%s\",",
+			  lws_json_purify(esc, res->req, sizeof(esc) - 1, NULL));
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			  "\"event_uuid\":\"%s\",",
+			  lws_json_purify(esc, res->event_uuid, sizeof(esc) - 1,
+					  NULL));
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			  "\"task_uuid\":\"%s\",",
+			  lws_json_purify(esc, res->task_uuid, sizeof(esc) - 1,
+					  NULL));
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			  "\"msg\":\"%s\",\"ok\":%d}",
+			  lws_json_purify(esc, res->msg, sizeof(esc) - 1, NULL),
+			  res->ok);
+
+	memset(&info, 0, sizeof(info));
+	info.private_source_idx		= SAI_WEBSRV_PB__GENERATED;
+	info.buf			= (uint8_t *)start;
+	info.len			= lws_ptr_diff_size_t(p, start);
+	info.ss_flags			= LWSSS_FLAG_SOM | LWSSS_FLAG_EOM;
+
+	if (sais_websrv_broadcast_REQUIRES_LWS_PRE(hsrv, &info) < 0)
+		lwsl_warn("%s: buflist append failed\n", __func__);
+}
+
+/*
+ * The uuid of the latest try of the task (taskname, platform) in the event db,
+ * if there is one
+ */
+static int
+sais_casual_find_task(sqlite3 *pdb, const char *taskname, const char *platform,
+		      char *uuid, size_t uuid_len)
+{
+	sqlite3_stmt *sm = NULL;
+	int ret = 1;
+
+	if (sqlite3_prepare_v2(pdb, "SELECT uuid FROM tasks WHERE taskname = ? "
+			       "AND platform = ? AND idle = 0 ORDER BY run DESC "
+			       "LIMIT 1", -1, &sm, NULL) != SQLITE_OK)
+		return 1;
+
+	sqlite3_bind_text(sm, 1, taskname, -1, SQLITE_STATIC);
+	sqlite3_bind_text(sm, 2, platform, -1, SQLITE_STATIC);
+
+	if (sqlite3_step(sm) == SQLITE_ROW && sqlite3_column_text(sm, 0)) {
+		lws_strncpy(uuid, (const char *)sqlite3_column_text(sm, 0),
+			    uuid_len);
+		ret = 0;
+	}
+
+	sqlite3_finalize(sm);
+
+	return ret;
+}
+
+/*
+ * A casual task: the seed task's configuration on the seed task's platform,
+ * elaborated from the .sai.json that came with the last push to a scratch
+ * branch of the seed's project, and built on that push's tree.
+ *
+ * All the casual tasks for one scratch push go in one SAI_ADHOC_CASUAL event,
+ * on the scratch ref, so they're seen together under that branch.  It's made
+ * when the first one is asked for.  Asking again for one it already has gives
+ * that task a new try, keeping the old ones, or with ct->fresh, removes all its
+ * tries and starts it again, as for any other task.
+ *
+ * The browser only names the seed task, the scratch ref, and the hash it was
+ * told the ref has; the repo, the tree and what's built come from our own
+ * records.  res says how it went, for the user.
+ */
+sai_db_result_t
+sais_event_casual_task(struct vhd *vhd, const sai_casualtask_t *ct,
+		       sai_casualresult_t *res)
+{
+	char seed_event_uuid[33], esc[96], esc1[192], esc2[192], filt[512],
+	     taskname[96], platform[96], *saifile = NULL;
+	struct lwsac *ac_ev = NULL, *ac_task = NULL;
+	lws_dll2_owner_t o_ev, o_task, owner;
+	unsigned int base = 0, bad = 0;
+	int n, has_event = 0, oes = 0;
+	sai_db_result_t r = SAI_DB_RESULT_ERROR;
+	sqlite3_stmt *sm = NULL;
+	size_t saifile_len = 0;
+	sqlite3 *pdb = NULL;
+	const char *branch;
+	sai_event_t *e, ev;
+	sai_task_t *seed_t;
+
+	memset(res, 0, sizeof(*res));
+	lws_strncpy(res->req, ct->req, sizeof(res->req));
+
+	/*
+	 * The ref is exported into the builder's git helper script; it has
+	 * to be a full, safe refname, of a scratch branch.  strlen() ==
+	 * sizeof - 1 means lws_struct truncated it on the way in.
+	 */
+	if (sais_validate_id(ct->seed_uuid, SAI_TASKID_LEN) ||
+	    strncmp(ct->ref, "refs/heads/_", 12) || !sai_is_safe_ref(ct->ref) ||
+	    strlen(ct->ref) >= sizeof(ct->ref) - 1 ||
+	    !sai_is_git_hash(ct->hash)) {
+		lwsl_notice("%s: malformed request\n", __func__);
+		lws_strncpy(res->msg, "The request was malformed",
+			    sizeof(res->msg));
+		return SAI_DB_RESULT_ERROR;
+	}
+	branch = ct->ref + 11;
+
+	/* the seed's event, for the repo */
+
+	sai_task_uuid_to_event_uuid(seed_event_uuid, ct->seed_uuid);
+	lws_sql_purify(esc, seed_event_uuid, sizeof(esc));
+	lws_snprintf(filt, sizeof(filt), " and uuid='%s'", esc);
+	n = lws_struct_sq3_deserialize(vhd->server.pdb, filt, NULL,
+				       lsm_schema_sq3_map_event, &o_ev,
+				       &ac_ev, 0, 1);
+	if (n < 0 || !o_ev.head)
+		goto no_seed;
+	e = lws_container_of(o_ev.head, sai_event_t, list);
+
+	/* the seed task, for its configuration and platform */
+
+	if (sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
+				     vhd->sqlite3_path_lhs, seed_event_uuid,
+				     0, &pdb))
+		goto no_seed;
+
+	lws_sql_purify(esc, ct->seed_uuid, sizeof(esc));
+	lws_snprintf(filt, sizeof(filt), " and uuid='%s'", esc);
+	n = lws_struct_sq3_deserialize(pdb, filt, "run desc",
+				       lsm_schema_sq3_map_task, &o_task,
+				       &ac_task, 0, 1);
+	sai_event_db_close(&vhd->sqlite3_cache, &pdb);
+	if (n < 0 || !o_task.head)
+		goto no_seed;
+	seed_t = lws_container_of(o_task.head, sai_task_t, list);
+	lws_strncpy(taskname, seed_t->taskname, sizeof(taskname));
+	lws_strncpy(platform, seed_t->platform, sizeof(platform));
+
+	/*
+	 * The scratch push: still the one the browser was told about, and
+	 * with a .sai.json
+	 */
+
+	if (sqlite3_prepare_v2(vhd->server.pdb, "SELECT hash, saifile FROM "
+			       "pushes WHERE repo_name = ? AND ref = ?", -1,
+			       &sm, NULL) != SQLITE_OK) {
+		lwsl_err("%s: %s\n", __func__, sqlite3_errmsg(vhd->server.pdb));
+		goto bail;
+	}
+	sqlite3_bind_text(sm, 1, e->repo_name, -1, SQLITE_STATIC);
+	sqlite3_bind_text(sm, 2, ct->ref, -1, SQLITE_STATIC);
+
+	if (sqlite3_step(sm) != SQLITE_ROW) {
+		lws_snprintf(res->msg, sizeof(res->msg),
+			     "There's no push of %s to build on", branch);
+		goto bail;
+	}
+
+	if (!sqlite3_column_text(sm, 0) ||
+	    strcmp((const char *)sqlite3_column_text(sm, 0), ct->hash)) {
+		lws_snprintf(res->msg, sizeof(res->msg),
+			     "%s was pushed again since, try again", branch);
+		goto bail;
+	}
+
+	if (sqlite3_column_type(sm, 1) == SQLITE_NULL ||
+	    sqlite3_column_bytes(sm, 1) <= 0) {
+		lws_snprintf(res->msg, sizeof(res->msg),
+			     "The push of %s came without a .sai.json", branch);
+		goto bail;
+	}
+
+	saifile_len = (size_t)sqlite3_column_bytes(sm, 1);
+	saifile = malloc(saifile_len);
+	if (!saifile)
+		goto bail;
+	memcpy(saifile, sqlite3_column_blob(sm, 1), saifile_len);
+	sqlite3_finalize(sm);
+	sm = NULL;
+
+	/* the push's casual event, if it has one already */
+
+	lws_sql_purify(esc, e->repo_name, sizeof(esc));
+	lws_sql_purify(esc1, ct->ref, sizeof(esc1));
+	lws_sql_purify(esc2, ct->hash, sizeof(esc2));
+	lws_snprintf(filt, sizeof(filt), " and repo_name='%s' and ref='%s' "
+		     "and hash='%s' and adhoc=%d and state != %d and "
+		     "ifnull(pruned,0)=0", esc, esc1, esc2, SAI_ADHOC_CASUAL,
+		     SAIES_DELETED);
+	n = lws_struct_sq3_deserialize(vhd->server.pdb, filt, "created desc",
+				       lsm_schema_sq3_map_event, &owner,
+				       &ac_ev, 0, 1);
+	if (n < 0)
+		goto bail;
+
+	if (owner.head) {
+		ev = *lws_container_of(owner.head, sai_event_t, list);
+		has_event = 1;
+		oes = (int)ev.state;
+
+		if (sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
+					     vhd->sqlite3_path_lhs, ev.uuid, 0,
+					     &pdb)) {
+			lwsl_err("%s: unable to open event db %s\n", __func__,
+				 ev.uuid);
+			goto bail;
+		}
+
+		if (!sais_casual_find_task(pdb, taskname, platform,
+					   res->task_uuid,
+					   sizeof(res->task_uuid))) {
+			sai_event_db_close(&vhd->sqlite3_cache, &pdb);
+
+			/*
+			 * It already has it: it's another try of it, or with
+			 * fresh, it's from scratch
+			 */
+			lws_strncpy(res->event_uuid, ev.uuid,
+				    sizeof(res->event_uuid));
+
+			if ((ct->fresh ?
+			     sais_task_remove_all_tries(vhd, res->task_uuid) :
+			     sais_task_clear_build_and_logs(vhd, res->task_uuid,
+							    0)) !=
+							SAI_DB_RESULT_OK) {
+				lws_snprintf(res->msg, sizeof(res->msg),
+					     "Unable to restart %s on %s",
+					     taskname, platform);
+				goto bail;
+			}
+
+			lws_snprintf(res->msg, sizeof(res->msg),
+				     ct->fresh ? "%s on %s starts again from "
+						 "scratch on %s" :
+						 "%s on %s gets another try "
+						 "on %s",
+				     taskname, platform, branch);
+			res->ok = 1;
+			r = SAI_DB_RESULT_OK;
+			goto bail;
+		}
+
+		/* the new task goes after the ones it has */
+
+		if (sqlite3_exec(pdb, "SELECT ifnull(max(_lws_idx), -1) + 1 "
+				 "FROM tasks", sql3_get_integer_cb, &base,
+				 NULL) != SQLITE_OK)
+			base = 0;
+		sai_event_db_close(&vhd->sqlite3_cache, &pdb);
+	} else {
+		/* the push doesn't have a casual event yet */
+
+		memset(&ev, 0, sizeof(ev));
+		lws_strncpy(ev.repo_name, e->repo_name, sizeof(ev.repo_name));
+		lws_strncpy(ev.repo_fetchurl, e->repo_fetchurl,
+			    sizeof(ev.repo_fetchurl));
+		lws_strncpy(ev.repo_weburl, e->repo_weburl,
+			    sizeof(ev.repo_weburl));
+		lws_strncpy(ev.ref, ct->ref, sizeof(ev.ref));
+		lws_strncpy(ev.hash, ct->hash, sizeof(ev.hash));
+		ev.sec = e->sec;
+		ev.adhoc = SAI_ADHOC_CASUAL;
+		sai_uuid16_create(vhd->context, ev.uuid);
+		ev.created = (unsigned long long)lws_now_secs();
+		ev.state = SAIES_WAITING;
+	}
+	lws_dll2_clear(&ev.list);
+	lws_dll2_owner_clear(&ev.watcher_owner);
+
+	/*
+	 * See that the pushed tree's .sai.json still has the configuration,
+	 * and the platform, before we make anything
+	 */
+
+	n = sais_saifile_casual(vhd, &ev, saifile, saifile_len, taskname,
+				platform, (int)base, 1);
+	if (n < 0) {
+		lws_snprintf(res->msg, sizeof(res->msg),
+			     "The .sai.json pushed to %s can't be used", branch);
+		goto bail;
+	}
+	if (!n) {
+		lws_snprintf(res->msg, sizeof(res->msg),
+			     "The .sai.json pushed to %s has no %s on %s",
+			     branch, taskname, platform);
+		goto bail;
+	}
+
+	if (!has_event) {
+		lws_dll2_owner_clear(&owner);
+		lws_dll2_add_head(&ev.list, &owner);
+
+		if (lws_struct_sq3_serialize(vhd->server.pdb,
+					     lsm_schema_sq3_map_event,
+					     &owner, 0) < 0) {
+			lwsl_err("%s: unable to create event\n", __func__);
+			goto bail;
+		}
+		lws_dll2_remove(&ev.list);
+	}
+
+	n = sais_saifile_casual(vhd, &ev, saifile, saifile_len, taskname,
+				platform, (int)base, 0);
+	if (n <= 0) {
+		lwsl_err("%s: unable to create %s on %s in %s\n", __func__,
+			 taskname, platform, ev.uuid);
+		lws_snprintf(res->msg, sizeof(res->msg),
+			     "Unable to create %s on %s", taskname, platform);
+		if (!has_event)
+			/* nothing's in it, don't leave it lying around */
+			sais_event_delete(vhd, ev.uuid);
+		goto bail;
+	}
+
+	lws_strncpy(res->event_uuid, ev.uuid, sizeof(res->event_uuid));
+
+	if (!sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
+				      vhd->sqlite3_path_lhs, ev.uuid, 0,
+				      &pdb)) {
+		sais_casual_find_task(pdb, taskname, platform, res->task_uuid,
+				      sizeof(res->task_uuid));
+
+		if (has_event && sqlite3_exec(pdb, "SELECT count(*) FROM "
+			"(SELECT max(run), state FROM tasks WHERE idle=0 "
+			"GROUP BY uuid) WHERE state == 4",
+			sql3_get_integer_cb, &bad, NULL) != SQLITE_OK)
+			bad = 0;
+
+		sai_event_db_close(&vhd->sqlite3_cache, &pdb);
+	}
+
+	if (has_event && (oes == SAIES_SUCCESS || oes == SAIES_FAIL ||
+			  oes == SAIES_CANCELLED)) {
+		/*
+		 * The event had finished, it hasn't any more: it has to be in
+		 * a state tasks are offered from again
+		 */
+		oes = bad ? SAIES_BEING_BUILT_HAS_FAILURES : SAIES_BEING_BUILT;
+
+		lws_snprintf(filt, sizeof(filt), "update events set "
+			     "state=%d,last_updated=%llu where uuid='%s'", oes,
+			     (unsigned long long)lws_now_secs(), ev.uuid);
+		sai_sqlite3_statement(vhd->server.pdb, filt,
+				      "casual event state");
+	}
+
+	/*
+	 * Whether or not its state changed, the event has a new task the
+	 * browsers showing it need to hear about
+	 */
+	sais_eventchange(vhd->h_ss_websrv, ev.uuid,
+			 has_event ? oes : SAIES_WAITING);
+
+	lwsl_notice("%s: casual %s on %s in %s, %s %s\n", __func__, taskname,
+		    platform, ev.uuid, ev.repo_name, ct->ref);
+
+	/*
+	 * Let sai-power / builders know there's something new
+	 */
+	sais_platforms_with_tasks_pending(vhd);
+	lws_sul_schedule(vhd->context, 0, &vhd->sul_central, sais_central_cb,
+			 1 * LWS_US_PER_SEC);
+
+	lws_snprintf(res->msg, sizeof(res->msg), "%s on %s queued on %s",
+		     taskname, platform, branch);
+	res->ok = 1;
+	r = SAI_DB_RESULT_OK;
+	goto bail;
+
+no_seed:
+	lws_strncpy(res->msg, "The task to copy is no longer stored",
+		    sizeof(res->msg));
+
+bail:
+	if (sm)
+		sqlite3_finalize(sm);
+	free(saifile);
 	lwsac_free(&ac_task);
 	lwsac_free(&ac_ev);
 

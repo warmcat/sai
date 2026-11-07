@@ -140,6 +140,18 @@ typedef struct {
 	int				event_task_index;
 	int				idle_lanes; /* per platform, this config */
 
+	/*
+	 * A casual task's elaboration, see sais_saifile_casual(): only this
+	 * configuration on exactly this platform, whatever the saifile's
+	 * own platform selection and branches say.  NULL for a push.
+	 */
+	const char			*only_taskname;
+	const char			*only_platform;
+	/* the first task's index in the event, for adding to an event */
+	int				task_index_base;
+	/* tasks created, or with dry, that would be */
+	int				matched;
+
 	struct lws_b64state		b64;
 	char				*saifile;
 	uint64_t			when;
@@ -788,9 +800,21 @@ sais_event_reset(struct vhd *vhd, const char *event_uuid);
 sai_db_result_t
 sais_event_clone_task(struct vhd *vhd, const sai_browse_rx_taskclone_t *tc);
 
+sai_db_result_t
+sais_event_casual_task(struct vhd *vhd, const sai_casualtask_t *ct,
+		       sai_casualresult_t *res);
+
+int
+sais_saifile_casual(struct vhd *vhd, const sai_event_t *e, const char *saifile,
+		    size_t len, const char *taskname, const char *platform,
+		    int index_base, int dry);
+
+void
+sais_casualresult(struct lws_ss_handle *hsrv, const sai_casualresult_t *res);
+
 int
 sais_push_record(struct vhd *vhd, const char *repo_name, const char *ref,
-		 const char *hash);
+		 const char *hash, const char *saifile, size_t saifile_len);
 
 int
 sais_push_lookup(struct vhd *vhd, const char *repo_name, const char *ref,

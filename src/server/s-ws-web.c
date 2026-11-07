@@ -126,6 +126,8 @@ static const lws_struct_map_t lsm_schema_json_map[] = {
 					      "com.warmcat.sai.taskclone"),
 	LSM_SCHEMA	(sai_findingset_t, NULL, lsm_findingset,
 					      "com.warmcat.sai.findingset"),
+	LSM_SCHEMA	(sai_casualtask_t, NULL, lsm_casualtask,
+					      "com.warmcat.sai.casualtask"),
 };
 
 enum {
@@ -150,6 +152,7 @@ enum {
 	SAIS_WS_WEBSRV_RX_PTYDATA,
 	SAIS_WS_WEBSRV_RX_TASKCLONE,
 	SAIS_WS_WEBSRV_RX_FINDINGSET,
+	SAIS_WS_WEBSRV_RX_CASUALTASK,
 };
 
 /*
@@ -772,6 +775,26 @@ websrvss_ws_rx_msg(websrvss_srv_t *m, const uint8_t *buf, size_t len,
 				      "ref %s", tc->seed_uuid, tc->ref);
 		if (sais_event_clone_task(m->vhd, tc) != SAI_DB_RESULT_OK)
 			lwsl_ss_err(m->ss, "taskclone failed");
+		break;
+	}
+
+	case SAIS_WS_WEBSRV_RX_CASUALTASK:
+	{
+		sai_casualtask_t *ct = (sai_casualtask_t *)a.dest;
+		sai_casualresult_t res;
+
+		/*
+		 * sai-web only forwards this from admin-authenticated
+		 * browsers; validation of the fields is done in the helper,
+		 * which says how it went for the browser that asked
+		 */
+		lwsl_ss_notice(m->ss, "SAIS_WS_WEBSRV_RX_CASUALTASK: seed %s, "
+				      "ref %s, fresh %d", ct->seed_uuid,
+				      ct->ref, ct->fresh);
+		if (sais_event_casual_task(m->vhd, ct, &res) !=
+							SAI_DB_RESULT_OK)
+			lwsl_ss_notice(m->ss, "casualtask: %s", res.msg);
+		sais_casualresult(m->vhd->h_ss_websrv, &res);
 		break;
 	}
 

@@ -416,6 +416,21 @@ s_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 		}
 
 		/*
+		 * ... and the .sai.json that came with it, so casual tasks
+		 * can be elaborated from a scratch push's tree, see
+		 * sais_event_casual_task().  Fails harmlessly if it's there.
+		 */
+		{
+			char *err = NULL;
+
+			sqlite3_exec(vhd->server.pdb,
+				     "ALTER TABLE pushes ADD COLUMN saifile blob;",
+				     NULL, NULL, &err);
+			if (err)
+				sqlite3_free(err);
+		}
+
+		/*
 		 * The repos' pools, see s-pool.c: sai-web looks here for the
 		 * pool dbs to show findings from
 		 */
