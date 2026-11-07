@@ -38,6 +38,12 @@
  */
 #define SAIW_MAX_SHELLS 8
 
+/*
+ * How many casual task requests a browser can have waiting for their results
+ * at once; the oldest one's result is dropped after that
+ */
+#define SAIW_MAX_CASUAL_REQS 4
+
 struct sai_plat;
 
 typedef struct sai_platm {
@@ -145,6 +151,14 @@ struct pss {	struct vhd		*vhd;
 	 */
 	char			shell_task_uuid[SAIW_MAX_SHELLS][65];
 	unsigned int		shell_count;
+
+	/*
+	 * The nonces of the last few casual task requests this browser sent,
+	 * so the server's result for each only goes back to it, see
+	 * saiw_casualresult()
+	 */
+	char			casual_req[SAIW_MAX_CASUAL_REQS][17];
+	unsigned int		casual_req_next;
 
 	sqlite3			*pdb_artifact;
 	sqlite3_blob		*blob_artifact;
@@ -373,6 +387,9 @@ saiw_pss_shell_close(struct pss *pss, const char *task_uuid);
 
 int
 saiw_pss_owns_shell(struct pss *pss, const char *task_uuid);
+
+void
+saiw_casualresult(struct vhd *vhd, const sai_casualresult_t *res);
 
 void
 saiw_update_viewer_count(struct vhd *vhd);

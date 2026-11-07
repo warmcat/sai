@@ -93,6 +93,8 @@ const lws_struct_map_t lsm_schema_json_map[] = {
 			/* shares struct */   "sai-problems"),
 	LSM_SCHEMA	(sai_plan_t, NULL, lsm_plan,
 			 "com.warmcat.sai.plan"),
+	LSM_SCHEMA	(sai_casualresult_t, NULL, lsm_casualresult,
+			 "com.warmcat.sai.casualresult"),
 };
 
 enum {
@@ -109,6 +111,7 @@ enum {
 	SAIS_WS_WEBSRV_RX_PTYDATA,
 	SAIS_WS_WEBSRV_RX_PROBLEMS,	/* found more problems in an event */
 	SAIS_WS_WEBSRV_RX_PLAN,		/* what each platform runs next */
+	SAIS_WS_WEBSRV_RX_CASUALRESULT,	/* how a casual task request went */
 };
 
 /*
@@ -559,6 +562,12 @@ saiw_lp_rx(void *userobj, const uint8_t *buf, size_t len, int flags)
 		case SAIS_WS_WEBSRV_RX_PROBLEMS:
 			ei = (sai_browse_rx_evinfo_t *)m->a.dest;
 			saiw_problems_changed(vhd, ei->event_hash);
+			break;
+
+		case SAIS_WS_WEBSRV_RX_CASUALRESULT:
+			/* only to the browser that asked */
+			saiw_casualresult(vhd,
+					  (sai_casualresult_t *)m->a.dest);
 			break;
 
 		case SAIS_WS_WEBSRV_RX_PLAN:

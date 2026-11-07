@@ -171,6 +171,14 @@ static const lws_struct_map_t lsm_schema_json_map_bwsrx[] = {
 			/* shares struct */   "com.warmcat.sai.problems"),
 	LSM_SCHEMA	(sai_browse_rx_problems_t, NULL, lsm_browser_problems,
 					      "com.warmcat.sai.problem_excerpts"),
+	/*
+	 * Casual tasks (admin only): casualinfo is answered locally with what
+	 * the task context menu offers, casualtask is forwarded to sai-server
+	 */
+	LSM_SCHEMA	(sai_browse_rx_evinfo_t, NULL, lsm_browser_taskreset,
+			/* shares struct */   "com.warmcat.sai.casualinfo"),
+	LSM_SCHEMA	(sai_casualtask_t, NULL, lsm_casualtask,
+					      "com.warmcat.sai.casualtask"),
 };
 
 enum {
@@ -202,6 +210,8 @@ enum {
 	SAIM_WS_BROWSER_RX_FINDINGSET,
 	SAIM_WS_BROWSER_RX_PROBLEMS,
 	SAIM_WS_BROWSER_RX_PROBLEM_EXCERPTS,
+	SAIM_WS_BROWSER_RX_CASUALINFO,
+	SAIM_WS_BROWSER_RX_CASUALTASK,
 };
 
 /* nonzero if s is exactly len hex chars, as task / event uuids are */
@@ -341,6 +351,191 @@ saiw_browser_send_cloneinfo(struct vhd *vhd, struct pss *pss,
 bail:
 	free(rbuf);
 	free(ebuf);
+	lwsac_free(&ac_t);
+	lwsac_free(&ac_e);
+
+	return ret;
+}
+
+
+/*
+ * Answer com.warmcat.sai.casualinfo: what the task context menu can offer for
+ * a casual task copied from this seed task.  That's the project's scratch
+ * ("_"-prefixed) branch pushed most recently, its hash, if its push had a
+ * .sai.json to elaborate, and if that push's casual event already has the
+ * seed's configuration on its platform, that task, so the menu can offer
+ * another try or a fresh start of it instead.
+ *
+ * Like cloneinfo, everything here comes from the databases sai-server keeps.
+ */
+static int
+saiw_browser_send_casualinfo(struct vhd *vhd, struct pss *pss,
+			     const char *seed_uuid)
+{
+	char event_uuid[33], esc[96], filt[160], ref[65], hash[65],
+	     cev[33], ctask[65], *p, *end;
+	uint8_t rbuf[LWS_PRE + 2048];
+	struct lwsac *ac_t = NULL, *ac_e = NULL;
+	lws_dll2_owner_t o_t, o_e;
+	sqlite3_stmt *stmt = NULL;
+	int ret = 1, saifile = 0, n;
+	sqlite3 *pdb = NULL;
+	sai_event_t *e;
+	sai_task_t *t;
+
+	ref[0] = hash[0] = cev[0] = ctask[0] = '\0';
+
+	sai_task_uuid_to_event_uuid(event_uuid, seed_uuid);
+
+	/* the seed task's event, for the repo name */
+
+	lws_sql_purify(esc, event_uuid, sizeof(esc));
+	lws_snprintf(filt, sizeof(filt), " and uuid='%s'", esc);
+	n = lws_struct_sq3_deserialize(vhd->pdb, filt, NULL,
+				       lsm_schema_sq3_map_event, &o_e, &ac_e,
+				       0, 1);
+	if (n < 0 || !o_e.head) {
+		lwsl_notice("%s: no event %s\n", __func__, event_uuid);
+		goto bail;
+	}
+	e = lws_container_of(o_e.head, sai_event_t, list);
+
+	/* the seed task itself, latest run, for its taskname and platform */
+
+	if (sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
+				     vhd->sqlite3_path_lhs, event_uuid, 0,
+				     &pdb)) {
+		lwsl_notice("%s: no event db %s\n", __func__, event_uuid);
+		goto bail;
+	}
+
+	lws_sql_purify(esc, seed_uuid, sizeof(esc));
+	lws_snprintf(filt, sizeof(filt), " and uuid='%s'", esc);
+	n = lws_struct_sq3_deserialize(pdb, filt, "run desc",
+				       lsm_schema_sq3_map_task, &o_t, &ac_t,
+				       0, 1);
+	sai_event_db_close(&vhd->sqlite3_cache, &pdb);
+	if (n < 0 || !o_t.head) {
+		lwsl_notice("%s: no task %s\n", __func__, seed_uuid);
+		goto bail;
+	}
+	t = lws_container_of(o_t.head, sai_task_t, list);
+
+	/*
+	 * The project's newest scratch push.  An older sai-server has no
+	 * saifile column, then the prepare fails and there's nothing to offer
+	 */
+
+	if (sqlite3_prepare_v2(vhd->pdb,
+			"SELECT ref, hash, ifnull(length(saifile), 0) FROM "
+			"pushes WHERE repo_name = ? "
+			"AND ref LIKE 'refs/heads/\\_%' ESCAPE '\\' "
+			"ORDER BY created DESC LIMIT 1",
+			-1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, e->repo_name, -1, SQLITE_STATIC);
+
+		if (sqlite3_step(stmt) == SQLITE_ROW &&
+		    sqlite3_column_text(stmt, 0) &&
+		    sqlite3_column_text(stmt, 1)) {
+			lws_strncpy(ref, (const char *)
+				    sqlite3_column_text(stmt, 0), sizeof(ref));
+			lws_strncpy(hash, (const char *)
+				    sqlite3_column_text(stmt, 1), sizeof(hash));
+			saifile = sqlite3_column_int(stmt, 2) > 0;
+		}
+		sqlite3_finalize(stmt);
+		stmt = NULL;
+	} else
+		lwsl_info("%s: no pushes saifile\n", __func__);
+
+	/* ... and its casual event, if it has one yet */
+
+	if (ref[0] && sqlite3_prepare_v2(vhd->pdb,
+			"SELECT uuid FROM events WHERE repo_name = ? AND "
+			"ref = ? AND hash = ? AND adhoc = ? AND state != ? AND "
+			"ifnull(pruned, 0) = 0 ORDER BY created DESC LIMIT 1",
+			-1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, e->repo_name, -1, SQLITE_STATIC);
+		sqlite3_bind_text(stmt, 2, ref, -1, SQLITE_STATIC);
+		sqlite3_bind_text(stmt, 3, hash, -1, SQLITE_STATIC);
+		sqlite3_bind_int(stmt, 4, SAI_ADHOC_CASUAL);
+		sqlite3_bind_int(stmt, 5, SAIES_DELETED);
+
+		if (sqlite3_step(stmt) == SQLITE_ROW &&
+		    sqlite3_column_text(stmt, 0))
+			lws_strncpy(cev, (const char *)
+				    sqlite3_column_text(stmt, 0), sizeof(cev));
+		sqlite3_finalize(stmt);
+		stmt = NULL;
+	}
+
+	/* ... and the seed's configuration on its platform in that */
+
+	if (cev[0] && saiw_id_ok(cev, 32) &&
+	    !sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
+				      vhd->sqlite3_path_lhs, cev, 0, &pdb)) {
+		if (sqlite3_prepare_v2(pdb, "SELECT uuid FROM tasks WHERE "
+				       "taskname = ? AND platform = ? AND "
+				       "idle = 0 ORDER BY run DESC LIMIT 1",
+				       -1, &stmt, NULL) == SQLITE_OK) {
+			sqlite3_bind_text(stmt, 1, t->taskname, -1,
+					  SQLITE_STATIC);
+			sqlite3_bind_text(stmt, 2, t->platform, -1,
+					  SQLITE_STATIC);
+			if (sqlite3_step(stmt) == SQLITE_ROW &&
+			    sqlite3_column_text(stmt, 0))
+				lws_strncpy(ctask, (const char *)
+					    sqlite3_column_text(stmt, 0),
+					    sizeof(ctask));
+			sqlite3_finalize(stmt);
+		}
+		sai_event_db_close(&vhd->sqlite3_cache, &pdb);
+	}
+
+	p = (char *)rbuf + LWS_PRE;
+	end = (char *)rbuf + sizeof(rbuf);
+
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			  "{\"schema\":\"com.warmcat.sai.casualinfo\","
+			  "\"seed_uuid\":\"%s\",",
+			  lws_json_purify(esc, seed_uuid, sizeof(esc) - 1, NULL));
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p), "\"taskname\":\"%s\",",
+			  lws_json_purify(esc, t->taskname, sizeof(esc) - 1, NULL));
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p), "\"platform\":\"%s\",",
+			  lws_json_purify(esc, t->platform, sizeof(esc) - 1, NULL));
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p), "\"ref\":\"%s\",",
+			  lws_json_purify(esc, ref, sizeof(esc) - 1, NULL));
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p), "\"hash\":\"%s\",",
+			  lws_json_purify(esc, hash, sizeof(esc) - 1, NULL));
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p), "\"saifile\":%d,",
+			  saifile);
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p), "\"event_uuid\":\"%s\",",
+			  lws_json_purify(esc, cev, sizeof(esc) - 1, NULL));
+	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p), "\"task_uuid\":\"%s\"}",
+			  lws_json_purify(esc, ctask, sizeof(esc) - 1, NULL));
+
+	saiw_ws_browser_queue_REQUIRES_LWS_PRE(pss, rbuf + LWS_PRE,
+			lws_ptr_diff_size_t(p, (char *)rbuf + LWS_PRE),
+			LWS_WRITE_TEXT);
+	ret = 0;
+
+bail:
+	if (ret) {
+		/*
+		 * The seed task isn't stored any more, eg, its event was
+		 * pruned: say so, so the menu can, rather than wait
+		 */
+		p = (char *)rbuf + LWS_PRE;
+		p += lws_snprintf(p, sizeof(rbuf) - LWS_PRE,
+				  "{\"schema\":\"com.warmcat.sai.casualinfo\","
+				  "\"seed_uuid\":\"%s\",\"gone\":1}",
+				  lws_json_purify(esc, seed_uuid,
+						  sizeof(esc) - 1, NULL));
+		saiw_ws_browser_queue_REQUIRES_LWS_PRE(pss, rbuf + LWS_PRE,
+				lws_ptr_diff_size_t(p, (char *)rbuf + LWS_PRE),
+				LWS_WRITE_TEXT);
+	}
+
 	lwsac_free(&ac_t);
 	lwsac_free(&ac_e);
 
@@ -1034,6 +1229,7 @@ saiw_rx_visible(struct vhd *vhd, int schema_idx, void *dest)
 	case SAIM_WS_BROWSER_RX_EVENTRESET:
 	case SAIM_WS_BROWSER_RX_EVENTDELETE:
 	case SAIM_WS_BROWSER_RX_CLONEINFO:
+	case SAIM_WS_BROWSER_RX_CASUALINFO:
 		return saiw_event_visible(vhd,
 				((sai_browse_rx_evinfo_t *)dest)->event_hash);
 	case SAIM_WS_BROWSER_RX_TASKCANCEL:
@@ -1053,6 +1249,9 @@ saiw_rx_visible(struct vhd *vhd, int schema_idx, void *dest)
 	case SAIM_WS_BROWSER_RX_TASKCLONE:
 		return saiw_event_visible(vhd,
 				((sai_browse_rx_taskclone_t *)dest)->seed_uuid);
+	case SAIM_WS_BROWSER_RX_CASUALTASK:
+		return saiw_event_visible(vhd,
+				((sai_casualtask_t *)dest)->seed_uuid);
 	case SAIM_WS_BROWSER_RX_FINDINGGET:
 	case SAIM_WS_BROWSER_RX_FINDINGSET:
 		return saiw_project_visible(vhd,
@@ -1127,6 +1326,8 @@ saiw_ws_json_rx_browser(struct vhd *vhd, struct pss *pss, uint8_t *buf,
 	    a.top_schema_index == SAIM_WS_BROWSER_RX_PTYDATA ||
 	    a.top_schema_index == SAIM_WS_BROWSER_RX_CLONEINFO ||
 	    a.top_schema_index == SAIM_WS_BROWSER_RX_TASKCLONE ||
+	    a.top_schema_index == SAIM_WS_BROWSER_RX_CASUALINFO ||
+	    a.top_schema_index == SAIM_WS_BROWSER_RX_CASUALTASK ||
 	    a.top_schema_index == SAIM_WS_BROWSER_RX_FINDINGS ||
 	    a.top_schema_index == SAIM_WS_BROWSER_RX_FINDINGGET ||
 	    a.top_schema_index == SAIM_WS_BROWSER_RX_FINDINGSET)) {
@@ -1474,6 +1675,19 @@ saiw_ws_json_rx_browser(struct vhd *vhd, struct pss *pss, uint8_t *buf,
 		saiw_browser_send_cloneinfo(vhd, pss, ei->event_hash);
 		goto ok;
 
+	case SAIM_WS_BROWSER_RX_CASUALINFO:
+		/*
+		 * Admin's task context menu wants to know what casual task
+		 * it can offer for this task; answer locally
+		 */
+		ei = (sai_browse_rx_evinfo_t *)a.dest;
+		if (!saiw_id_ok(ei->event_hash, 64)) {
+			lwsl_notice("%s: bad casualinfo uuid\n", __func__);
+			goto soft_error;
+		}
+		saiw_browser_send_casualinfo(vhd, pss, ei->event_hash);
+		goto ok;
+
 	case SAIM_WS_BROWSER_RX_FINDINGS:
 		saiw_browser_send_findings(vhd, pss);
 		goto ok;
@@ -1539,6 +1753,35 @@ saiw_ws_json_rx_browser(struct vhd *vhd, struct pss *pss, uint8_t *buf,
 
 		lwsl_notice("%s: forwarding taskclone: seed %s, ref %s\n",
 			    __func__, tc->seed_uuid, tc->ref);
+		break; /* forward it to sai-server with the rest */
+	}
+
+	case SAIM_WS_BROWSER_RX_CASUALTASK:
+	{
+		sai_casualtask_t *ct = (sai_casualtask_t *)a.dest;
+
+		/*
+		 * Sanity-check before forwarding; sai-server validates again
+		 * and checks the hash is still the scratch ref's head itself
+		 */
+		if (!saiw_id_ok(ct->seed_uuid, 64) ||
+		    strncmp(ct->ref, "refs/heads/_", 12) ||
+		    !sai_is_safe_ref(ct->ref) ||
+		    strlen(ct->ref) >= sizeof(ct->ref) - 1 ||
+		    !sai_is_git_hash(ct->hash) ||
+		    !saiw_id_ok(ct->req, sizeof(ct->req) - 1)) {
+			lwsl_notice("%s: dropping malformed casualtask\n",
+				    __func__);
+			goto soft_error;
+		}
+
+		/* the result only comes back to us, see saiw_casualresult() */
+		lws_strncpy(pss->casual_req[pss->casual_req_next++ %
+						SAIW_MAX_CASUAL_REQS],
+			    ct->req, sizeof(pss->casual_req[0]));
+
+		lwsl_notice("%s: forwarding casualtask: seed %s, ref %s\n",
+			    __func__, ct->seed_uuid, ct->ref);
 		break; /* forward it to sai-server with the rest */
 	}
 
@@ -2732,6 +2975,56 @@ saiw_pss_shell_close(struct pss *pss, const char *task_uuid)
 			return;
 		}
 	}
+}
+
+/*
+ * sai-server says how a casual task request went: tell the browser that sent
+ * it, if it's one of ours, and forget the request
+ */
+void
+saiw_casualresult(struct vhd *vhd, const sai_casualresult_t *res)
+{
+	char buf[LWS_PRE + 1536], *start = buf + LWS_PRE, *p, *end,
+	     esc[1200];
+	unsigned int n;
+
+	if (!saiw_id_ok(res->req, sizeof(res->req) - 1))
+		return;
+
+	lws_start_foreach_dll(struct lws_dll2 *, d, vhd->browsers.head) {
+		struct pss *pss = lws_container_of(d, struct pss, same);
+
+		for (n = 0; n < SAIW_MAX_CASUAL_REQS; n++)
+			if (!strcmp(pss->casual_req[n], res->req))
+				break;
+		if (n == SAIW_MAX_CASUAL_REQS)
+			continue;
+
+		pss->casual_req[n][0] = '\0';
+
+		p = start;
+		end = buf + sizeof(buf);
+
+		p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+				  "{\"schema\":\"com.warmcat.sai.casualresult\","
+				  "\"req\":\"%s\",", res->req);
+		p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+				  "\"event_uuid\":\"%s\",",
+				  lws_json_purify(esc, res->event_uuid,
+						  sizeof(esc) - 1, NULL));
+		p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+				  "\"task_uuid\":\"%s\",",
+				  lws_json_purify(esc, res->task_uuid,
+						  sizeof(esc) - 1, NULL));
+		p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+				  "\"msg\":\"%s\",\"ok\":%d}",
+				  lws_json_purify(esc, res->msg,
+						  sizeof(esc) - 1, NULL),
+				  !!res->ok);
+
+		saiw_ws_browser_queue_REQUIRES_LWS_PRE(pss, start,
+				lws_ptr_diff_size_t(p, start), LWS_WRITE_TEXT);
+	} lws_end_foreach_dll(d);
 }
 
 int
