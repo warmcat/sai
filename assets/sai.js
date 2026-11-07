@@ -3148,7 +3148,7 @@ function sai_problems_occ_html(g, oc, now_ut)
 	href = "index.html?task=" + encodeURIComponent(oc.task) +
 	       "&run=" + oc.run + "&line=" + oc.ll + "&lines=" + oc.lls;
 
-	s = "<div class=\"prob-occ\">" +
+	s = "<div class=\"prob-occ\" data-task-uuid=\"" + san(oc.task) + "\">" +
 	    "<a class=\"prob-occ-link\" href=\"" + san(href) + "\" " +
 		"title=\"Open the log here\">" +
 	    sai_plat_icon(oc.plat, 0) +
@@ -3432,6 +3432,34 @@ function sai_problems_copy(gid, btn)
 			});
 			return;
 		}
+}
+
+/*
+ * For the problem's context menu: one seed task per configuration and
+ * platform it was seen on, as sai_casual_menu_open() takes them.  The
+ * occurrences we have are the most recent ones.
+ */
+function sai_problems_casual_seeds(gid)
+{
+	var o = sai_problems.o, seeds = [], seen = {}, g = null, n, oc, k;
+
+	for (n = 0; o && n < o.groups.length; n++)
+		if (o.groups[n].id === gid)
+			g = o.groups[n];
+	if (!g)
+		return seeds;
+
+	for (n = 0; n < g.occ.length && seeds.length < 8; n++) {
+		oc = g.occ[n];
+		k = oc.cfg + "\n" + oc.plat;
+		if (!oc.task || seen[k])
+			continue;
+		seen[k] = 1;
+		seeds.push({ seed: oc.task, what: hsanitize(oc.cfg) +
+				" on " + hsanitize(oc.plat) });
+	}
+
+	return seeds;
 }
 
 function sai_problems_toggle(gid)
@@ -4808,6 +4836,148 @@ function createContextMenu(event, menuItems) {
     setTimeout(() => {
         window.addEventListener("click", closeMenu, true);
     }, 0);
+
+    return menu;
+}
+
+/*
+ * Casual tasks: from a task's context menu, build its configuration on its
+ * platform on the tree of the project's newest push to a scratch ("_")
+ * branch, see README-adhoc-builds.md.  They show up in an ad-hoc event under
+ * that branch.
+ *
+ * The menu is made as it's opened, but what it can offer comes from sai-web:
+ * so it's made at once with what we last heard for the task, and made again
+ * if sai-web's answer to the casualinfo we ask for arrives while it's open.
+ */
+var sai_casual_info = {}, sai_casual_menu = null, sai_casual_reqs = {};
+
+function sai_casual_nonce()
+{
+	var a = new Uint8Array(8), s = "", n;
+
+	window.crypto.getRandomValues(a);
+	for (n = 0; n < a.length; n++)
+		s += (a[n] < 16 ? "0" : "") + a[n].toString(16);
+
+	return s;
+}
+
+function sai_casual_send(info, fresh)
+{
+	var req = sai_casual_nonce();
+
+	/* sai-server's result comes back with it, see sai_casual_result_rx() */
+	sai_casual_reqs[req] = 1;
+	sai.send(JSON.stringify({
+		schema:		"com.warmcat.sai.casualtask",
+		seed_uuid:	info.seed_uuid,
+		ref:		info.ref,
+		hash:		info.hash,
+		req:		req,
+		fresh:		fresh ? 1 : 0
+	}));
+
+	/* what the menu offers for it will be different next time */
+	delete sai_casual_info[info.seed_uuid];
+}
+
+/*
+ * The casual items for one seed task.  what, if given, is already-sanitized
+ * html naming the seed's configuration and platform, for menus that offer
+ * more than one seed.
+ */
+function sai_casual_menu_items(seed, what)
+{
+	var info = sai_casual_info[seed], br, w = what ? what + ": " : "";
+
+	if (!info)
+		/* until sai-web says */
+		return [ { label: w + "CI on the last <b>_branch</b> push…" } ];
+
+	if (info.gone)
+		return [ { label: w + "CI on a <b>_branch</b>: this task isn't " +
+				      "stored any more" } ];
+
+	if (!info.ref)
+		return [ { label: w + "CI on a <b>_branch</b>: none pushed yet" } ];
+
+	br = "<b>" + hsanitize(sai_adhoc_ref_short(info.ref)) + "</b>";
+
+	if (!info.saifile)
+		return [ { label: w + "CI on " + br +
+				  ": its push had no .sai.json" } ];
+
+	if (info.task_uuid)
+		/* the push's casual event already has it */
+		return [
+			{
+				label: w + "Another try on " + br,
+				callback: () => { sai_casual_send(info, 0); }
+			},
+			{
+				label: w + "From scratch on " + br,
+				callback: () => { sai_casual_send(info, 1); }
+			}
+		];
+
+	return [ {
+		label: what ? w + "CI on " + br : "CI on " + br + " for this",
+		callback: () => { sai_casual_send(info, 0); }
+	} ];
+}
+
+function sai_casual_menu_render(m)
+{
+	var items = m.items, n;
+
+	for (n = 0; n < m.seeds.length; n++)
+		items = items.concat(sai_casual_menu_items(m.seeds[n].seed,
+							   m.seeds[n].what));
+
+	return createContextMenu(m.event, items);
+}
+
+/*
+ * A context menu of items, with the casual task items after for each of
+ * seeds, either one task uuid, or an array of { seed, what } for a menu that
+ * offers several
+ */
+function sai_casual_menu_open(event, items, seeds)
+{
+	var n;
+
+	if (!Array.isArray(seeds))
+		seeds = [ { seed: seeds } ];
+
+	sai_casual_menu = { event: event, items: items, seeds: seeds };
+	sai_casual_menu.el = sai_casual_menu_render(sai_casual_menu);
+
+	for (n = 0; n < seeds.length; n++)
+		sai.send(JSON.stringify({
+			schema:	"com.warmcat.sai.casualinfo",
+			uuid:	seeds[n].seed
+		}));
+}
+
+function sai_casual_info_rx(jso)
+{
+	var m = sai_casual_menu;
+
+	sai_casual_info[jso.seed_uuid] = jso;
+
+	if (m && document.body.contains(m.el) &&
+	    m.seeds.some(s => s.seed === jso.seed_uuid))
+		m.el = sai_casual_menu_render(m);
+}
+
+function sai_casual_result_rx(jso)
+{
+	if (!sai_casual_reqs[jso.req])
+		return;
+
+	delete sai_casual_reqs[jso.req];
+	sai_notice_show(jso.msg);
 }
 
 function createBuilderDiv(plat) {
@@ -6349,6 +6519,14 @@ function ws_open_sai()
 				sai_adhoc_dialog_open(jso);
 				break;
 
+			case "com.warmcat.sai.casualinfo":
+				sai_casual_info_rx(jso);
+				break;
+
+			case "com.warmcat.sai.casualresult":
+				sai_casual_result_rx(jso);
+				break;
+
 			case "com.warmcat.sai.unauthorized":
 				location.reload();
 				break;
@@ -7003,16 +7181,61 @@ window.addEventListener("load", function() {
 
 	document.addEventListener("contextmenu", function(event) {
 		let target = event.target;
-		let taskDiv = null;
+		let taskDiv = null, occ = null, pgroup = null;
 
-		// find the taskstate div parent
+		// find the taskstate div parent, or a problem or its occurrence
 		while (target && target !== document.body) {
 			if (target.classList && (target.classList.contains("taskstate") ||
 						 target.classList.contains("tt-row"))) {
 				taskDiv = target;
 				break;
 			}
+			if (target.classList && target.classList.contains("prob-occ")) {
+				occ = target;
+				break;
+			}
+			if (target.classList && target.classList.contains("prob-group")) {
+				pgroup = target;
+				break;
+			}
 			target = target.parentElement;
+		}
+
+		if (pgroup && auth_state === SaiAuthState.LOGGED_IN_GRANT_ADMIN) {
+			/*
+			 * The problem itself: offer to build it again on each
+			 * configuration and platform it was seen on
+			 */
+			const seeds = sai_problems_casual_seeds(pgroup.dataset.gid);
+
+			if (seeds.length) {
+				event.preventDefault();
+				sai_casual_menu_open(event, [], seeds);
+			}
+
+			return;
+		}
+
+		if (occ && occ.dataset.taskUuid &&
+		    auth_state === SaiAuthState.LOGGED_IN_GRANT_ADMIN) {
+			/*
+			 * Where a problem was seen: what to build again to
+			 * see if it still happens
+			 */
+			const seed = occ.dataset.taskUuid;
+
+			event.preventDefault();
+			sai_casual_menu_open(event, [ {
+				label: "Ad-hoc build from this task…",
+				callback: () => {
+					sai.send(JSON.stringify({
+						schema: "com.warmcat.sai.cloneinfo",
+						uuid: seed
+					}));
+				}
+			} ], seed);
+
+			return;
 		}
 
 		if (taskDiv && auth_state === SaiAuthState.LOGGED_IN_GRANT_ADMIN) {
@@ -7113,7 +7336,7 @@ window.addEventListener("load", function() {
 					}
 				});
 
-			createContextMenu(event, menuItems);
+			sai_casual_menu_open(event, menuItems, taskUuid);
 		}
 	});
 	/*
