@@ -3015,6 +3015,7 @@ function sai_sync_open_at(l)
 var sai_problems = {
 	event: null,	/* the event we asked about */
 	ev_state: -1,	/* its state, as the tasks pane last drew it */
+	ev_adhoc: 0,	/* nonzero if it's a casual or cloned ad-hoc event */
 	o: null,	/* its summary */
 	open: {},	/* the groups that are open, by id */
 	ex: {},		/* excerpts we have, by problem uid */
@@ -3047,9 +3048,10 @@ function sai_problems_request(uuid)
 }
 
 /* the tasks pane was drawn again for this event */
-function sai_problems_attach(uuid, ev_state)
+function sai_problems_attach(uuid, ev_state, ev_adhoc)
 {
 	sai_problems.ev_state = ev_state;
+	sai_problems.ev_adhoc = ev_adhoc ? 1 : 0;
 	if (sai_problems.event !== uuid) {
 		sai_problems.open = {};
 		sai_problems_request(uuid);
@@ -3293,16 +3295,25 @@ function sai_problems_html()
 }
 
 /*
- * A rosette when it all went well: the event finished with every build
- * succeeding, and reading all of them found nothing
+ * It all went well: the event finished with every build succeeding, and
+ * reading all of them found nothing
  */
-function sai_problems_rosette()
+function sai_problems_clean()
 {
 	var o = sai_problems.o;
 
 	return !!o && sai_problems.ev_state === 3 /* SAIES_SUCCESS */ &&
 	       o.runs > 0 && o.parsed === o.builds &&
 	       !o.groups.length && !o.more;
+}
+
+/*
+ * The rosette says more than that, that the tree is good: so not for an
+ * ad-hoc event, which only built a few of the tasks of its .sai.json
+ */
+function sai_problems_rosette()
+{
+	return sai_problems_clean() && !sai_problems.ev_adhoc;
 }
 
 /*
@@ -3326,12 +3337,12 @@ function sai_problems_tint()
 
 /*
  * The header says it more strongly: green only when the event finished and
- * nothing went wrong in any of it, as for the rosette, red if there are
- * errors, yellow if there are only warnings or flaky tests
+ * nothing went wrong in any of it, red if there are errors, yellow if there
+ * are only warnings or flaky tests
  */
 function sai_problems_hdr_tint()
 {
-	if (sai_problems_rosette())
+	if (sai_problems_clean())
 		return " prob-hdr-good";
 
 	switch (sai_problems_tint()) {
@@ -3754,7 +3765,7 @@ function render_selected_event_tasks(o) {
 
 		container.innerHTML = s;
 
-		sai_problems_attach(e.uuid, e.state);
+		sai_problems_attach(e.uuid, e.state, e.adhoc);
 		pp = document.getElementById("sai_problems");
 		if (pp)
 			pp.scrollTop = p_top;

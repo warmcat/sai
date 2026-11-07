@@ -153,6 +153,9 @@ The pane is green if nothing went wrong in the builds that finished, red if
 there are errors, and yellow if there are only warnings or flaky tests.
 When the event finished with every build succeeding, and all of them were read
 and nothing went wrong in any of them, a rosette is shown in the middle of it.
+Not for an ad-hoc event though, a casual or cloned one: it only built a few of
+the tasks of its `.sai.json`, so it stays green without saying the tree is
+good.
 Its header says the same more strongly, except it's only green then, when the
 event finished and nothing went wrong.  The header of the table of the event's
 tasks beside it is green if every build succeeded, and red if any failed.
