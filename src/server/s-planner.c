@@ -1311,7 +1311,7 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 	int load, all, with, wait_rate = 0, best_rate = -1, best_r = -1,
 	    best_share = 0, best_own = 0, n, i, lo = 0, hi = 0, probe_r = -1,
 	    cands = 0, fits = 0, slow_r = -1, slow_share = 0, thin_r = -1,
-	    thin_share = 0, victim_r = -1, squeezed_r = -1, known = 0;
+	    thin_share = 0, victim_r = -1, squeezed_r = -1;
 	char *key = plan->key, *sh = plan->step_hash, d1[24], d2[24], d3[24],
 	     c[16];
 	lws_usec_t limit, tight, bound = 0, now, best_wall = 0, slow_wall = 0,
@@ -1429,11 +1429,8 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 	/* what waiting keeps: what the machine delivers to what's on it now */
 	n = sais_plan_sharers(vhd, hw, s, ul, 0, 0, &all);
 	sais_plan_share(hw, s, n, all);
-	for (i = 0; i < n; i++) {
+	for (i = 0; i < n; i++)
 		wait_rate += s[i].share;
-		if (s[i].ul->work)
-			known++;
-	}
 
 	/*
 	 * The -j it could run at.  A step that doesn't use -j runs 1.  One
@@ -1586,11 +1583,15 @@ scored:
 
 		/*
 		 * The most done wins; a tie goes to the smaller -j, nothing
-		 * is spent on no gain, except to the probe above when nothing
-		 * running has a finish to lose
+		 * is spent on no gain, except to the probe above, which got
+		 * here past the test that nothing running loses its finish
+		 * to it: that is all that is asked of it, since on a machine
+		 * that runs several tasks at once something running always
+		 * has known work, and the probe would never be taken, so no
+		 * step there could ever climb past the -j it has run with.
 		 */
-		if (rate > best_rate ||
-		    (rate == best_rate && i == probe_r && !known)) {
+		if (rate > best_rate || (rate == best_rate && i == probe_r)) {
+
 			best_rate	= rate;
 			best_r		= i;
 			best_wall	= wall;
