@@ -226,7 +226,7 @@ sais_plan_fmt_cores(char *buf, size_t len, int x1000)
  */
 
 static void
-sais_plan_curve_add(sais_hardware_t *hw, int load_x100, int useful);
+sais_plan_curve_add(sais_basis_t *basis, int load_x100, int useful);
 
 /*
  * A row landed, or is being read back from the db: its cpu over its
@@ -244,11 +244,14 @@ sais_plan_curve_add(sais_hardware_t *hw, int load_x100, int useful);
  * it is, but it gets less done with it, and only the reference work says
  * so.  A row's own cpu stands in for its reference until the step has a
  * better run here.
+ *
+ * The rows are the basis's, from every machine of it, and hw is the one
+ * this row ran on: only its own rows ran alongside it.
  */
 
 static int
-sais_plan_row_add(sais_hardware_t *hw, lws_usec_t start, lws_usec_t end,
-		  int rate, int useful, int load_x100)
+sais_plan_row_add(sais_basis_t *basis, const char *hw, lws_usec_t start,
+		  lws_usec_t end, int rate, int useful, int load_x100)
 {
 	int sum = rate, usum = useful, n;
 
@@ -256,9 +259,10 @@ sais_plan_row_add(sais_hardware_t *hw, lws_usec_t start, lws_usec_t end,
 		return 0;
 
 	for (n = 0; n < SAIS_PLAN_CAP_RING; n++) {
-		lws_usec_t os = hw->ring[n].start, oe = hw->ring[n].end, a, b;
+		lws_usec_t os = basis->ring[n].start, oe = basis->ring[n].end,
+			   a, b;
 
-		if (oe <= os)
+		if (oe <= os || strcmp(basis->ring[n].hw, hw))
 			continue;
 
 		a = os > start ? os : start;
@@ -270,23 +274,25 @@ sais_plan_row_add(sais_hardware_t *hw, lws_usec_t start, lws_usec_t end,
 		    (b - a) * 100 < (oe - os) * SAIS_PLAN_OVERLAP_PCT)
 			continue;
 
-		sum	+= hw->ring[n].rate;
-		usum	+= hw->ring[n].useful;
+		sum	+= basis->ring[n].rate;
+		usum	+= basis->ring[n].useful;
 	}
 
-	hw->ring[hw->ring_next].start	= start;
-	hw->ring[hw->ring_next].end	= end;
-	hw->ring[hw->ring_next].rate	= rate;
-	hw->ring[hw->ring_next].useful	= useful;
-	hw->ring_next = (hw->ring_next + 1) % SAIS_PLAN_CAP_RING;
+	basis->ring[basis->ring_next].start	= start;
+	basis->ring[basis->ring_next].end	= end;
+	basis->ring[basis->ring_next].rate	= rate;
+	basis->ring[basis->ring_next].useful	= useful;
+	lws_strncpy(basis->ring[basis->ring_next].hw, hw,
+		    sizeof(basis->ring[basis->ring_next].hw));
+	basis->ring_next = (basis->ring_next + 1) % SAIS_PLAN_CAP_RING;
 
 	if (load_x100 >= 0 && usum > 0)
-		sais_plan_curve_add(hw, load_x100, usum);
+		sais_plan_curve_add(basis, load_x100, usum);
 
-	if (sum <= hw->cap_x1000)
+	if (sum <= basis->cap_x1000)
 		return 0;
 
-	hw->cap_x1000 = sum;
+	basis->cap_x1000 = sum;
 
 	return 1;
 }
@@ -318,14 +324,14 @@ sais_plan_row_rate(uint64_t unix_time, uint64_t wall, uint64_t cpu,
 /* "4.1", or "?" for a machine nothing has been measured on */
 
 static const char *
-sais_plan_fmt_cap(const sais_hardware_t *hw, char *buf, size_t len)
+sais_plan_fmt_cap(const sais_basis_t *basis, char *buf, size_t len)
 {
-	if (!hw->cap_x1000) {
+	if (!basis->cap_x1000) {
 		lws_strncpy(buf, "?", len);
 		return buf;
 	}
 
-	return sais_plan_fmt_cores(buf, len, hw->cap_x1000);
+	return sais_plan_fmt_cores(buf, len, basis->cap_x1000);
 }
 
 /*
@@ -337,12 +343,12 @@ sais_plan_fmt_cap(const sais_hardware_t *hw, char *buf, size_t len)
  */
 
 static int
-sais_plan_most(const sais_hardware_t *hw)
+sais_plan_most(const sais_basis_t *basis)
 {
 	int most = SAIS_PLAN_COLD_CEILING, n;
 
-	if (hw->cap_x1000) {
-		n = (hw->cap_x1000 * SAIS_PLAN_OVER_X + 500) / 1000;
+	if (basis->cap_x1000) {
+		n = (basis->cap_x1000 * SAIS_PLAN_OVER_X + 500) / 1000;
 		if (n > most)
 			most = n;
 	}
@@ -351,7 +357,7 @@ sais_plan_most(const sais_hardware_t *hw)
 }
 
 static int
-sais_plan_deliver(const sais_hardware_t *hw, int load);
+sais_plan_deliver(const sais_basis_t *basis, int load);
 
 /*
  * The load past which the machine's rows show it delivering less, not more:
@@ -362,7 +368,7 @@ sais_plan_deliver(const sais_hardware_t *hw, int load);
  */
 
 static int
-sais_plan_slows(const sais_hardware_t *hw, int *at, int *got, int *best_at,
+sais_plan_slows(const sais_basis_t *basis, int *at, int *got, int *best_at,
 		int *best)
 {
 	int n, b = 0, b_at = 0;
@@ -370,10 +376,10 @@ sais_plan_slows(const sais_hardware_t *hw, int *at, int *got, int *best_at,
 	for (n = 0; n < SAIS_PLAN_RUNGS; n++) {
 		int d;
 
-		if (!hw->n[n])
+		if (!basis->n[n])
 			continue;
 
-		d = sais_plan_deliver(hw, sais_plan_ladder[n]);
+		d = sais_plan_deliver(basis, sais_plan_ladder[n]);
 		if (d * 100 < b * SAIS_PLAN_SLOWS_PCT) {
 			*at		= sais_plan_ladder[n];
 			*got		= d;
@@ -401,25 +407,25 @@ sais_plan_slows(const sais_hardware_t *hw, int *at, int *got, int *best_at,
  */
 
 static void
-sais_plan_curve_recalc(sais_hardware_t *hw)
+sais_plan_curve_recalc(sais_basis_t *basis)
 {
 	int cap = 1, n, at = 0, got = 0, best_at = 0, best = 0;
 
-	hw->ceiling = sais_plan_most(hw);
+	basis->ceiling = sais_plan_most(basis);
 
-	n = sais_plan_slows(hw, &at, &got, &best_at, &best);
-	if (n && n < hw->ceiling)
-		hw->ceiling = n;
+	n = sais_plan_slows(basis, &at, &got, &best_at, &best);
+	if (n && n < basis->ceiling)
+		basis->ceiling = n;
 
-	if (hw->hurt_load < 0)
+	if (basis->hurt_load < 0)
 		return;
 
 	for (n = 0; n < SAIS_PLAN_RUNGS; n++)
-		if (sais_plan_ladder[n] < hw->hurt_load)
+		if (sais_plan_ladder[n] < basis->hurt_load)
 			cap = sais_plan_ladder[n];
 
-	if (hw->ceiling > cap)
-		hw->ceiling = cap;
+	if (basis->ceiling > cap)
+		basis->ceiling = cap;
 }
 
 /*
@@ -430,36 +436,44 @@ sais_plan_curve_recalc(sais_hardware_t *hw)
  */
 
 static void
-sais_plan_curve_add(sais_hardware_t *hw, int load_x100, int useful)
+sais_plan_curve_add(sais_basis_t *basis, int load_x100, int useful)
 {
 	int b = sais_plan_bucket(load_x100);
 
-	hw->n[b]++;
-	if (useful > hw->seen[b])
-		hw->seen[b] = useful;
+	basis->n[b]++;
+	if (useful > basis->seen[b])
+		basis->seen[b] = useful;
 }
 
-/* read the machine's rows the first time we need its curve */
+/* read the basis's rows the first time we need its curve */
 
 static void
-sais_plan_curve(struct vhd *vhd, sais_hardware_t *hw)
+sais_plan_curve(struct vhd *vhd, sais_basis_t *basis)
 {
 	sqlite3_stmt *stmt;
-	char c[16];
-	int rows = 0;
+	char c[16], glob[104], bn[96];
+	int rows = 0, n, half;
 
-	if (hw->curve_loaded)
+	if (basis->curve_loaded)
 		return;
 
 	/* nothing to read it from yet: as it stands, and again when there is */
 	if (!vhd->pdb_metrics) {
-		sais_plan_curve_recalc(hw);
+		sais_plan_curve_recalc(basis);
 		return;
 	}
 
-	hw->curve_loaded = 1;
-	memset(hw->n, 0, sizeof(hw->n));
-	memset(hw->seen, 0, sizeof(hw->seen));
+	basis->curve_loaded = 1;
+	memset(basis->n, 0, sizeof(basis->n));
+	memset(basis->seen, 0, sizeof(basis->seen));
+
+	/*
+	 * The rows are filed under the machine they ran on, and the basis's
+	 * are those of every machine of it: its own name, or that with a
+	 * slot after it.  The glob takes in a little more than that, so each
+	 * row's machine is checked.
+	 */
+	lws_snprintf(glob, sizeof(glob), "%s-[0-9]*", basis->name);
 
 	/*
 	 * The cores it was seen delivering at once, and the work it was seen
@@ -472,17 +486,27 @@ sais_plan_curve(struct vhd *vhd, sais_hardware_t *hw)
 			"m.us_cpu_sys, m.load_x100, (SELECT MIN(r.us_cpu_user "
 			"+ r.us_cpu_sys) FROM build_metrics r WHERE r.key = "
 			"m.key AND r.step_hash = m.step_hash AND "
-			"r.wallclock_us > 0) FROM build_metrics m WHERE "
-			"m.hardware = ?1 AND m.step > 2 AND m.wallclock_us > 0 "
-			"AND m.unix_time > ?2 ORDER BY m.unix_time", -1, &stmt,
+			"r.wallclock_us > 0), m.hardware FROM build_metrics m "
+			"WHERE (m.hardware = ?1 OR m.hardware GLOB ?2) AND "
+			"m.step > 2 AND m.wallclock_us > 0 AND "
+			"m.unix_time > ?3 ORDER BY m.unix_time", -1, &stmt,
 			NULL) == SQLITE_OK) {
-		sqlite3_bind_text(stmt, 1, hw->name, -1, SQLITE_STATIC);
-		sqlite3_bind_int64(stmt, 2, (sqlite3_int64)lws_now_secs() -
+		sqlite3_bind_text(stmt, 1, basis->name, -1, SQLITE_STATIC);
+		sqlite3_bind_text(stmt, 2, glob, -1, SQLITE_STATIC);
+		sqlite3_bind_int64(stmt, 3, (sqlite3_int64)lws_now_secs() -
 						SAIS_PLAN_CURVE_SECS);
 
 		while (sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *hw = (const char *)
+						sqlite3_column_text(stmt, 5);
 			lws_usec_t start, end;
 			int rate, useful = 0;
+
+			if (!hw)
+				continue;
+			sais_hardware_basis_name(hw, bn, sizeof(bn));
+			if (strcmp(bn, basis->name))
+				continue;
 
 			rate = sais_plan_row_rate(
 				(uint64_t)sqlite3_column_int64(stmt, 0),
@@ -491,7 +515,8 @@ sais_plan_curve(struct vhd *vhd, sais_hardware_t *hw)
 				(uint64_t)sqlite3_column_int64(stmt, 4),
 				&start, &end, &useful);
 			if (rate)
-				sais_plan_row_add(hw, start, end, rate, useful,
+				sais_plan_row_add(basis, hw, start, end, rate,
+						  useful,
 						  sqlite3_column_type(stmt, 3) ==
 						  SQLITE_NULL ? -1 :
 						  sqlite3_column_int(stmt, 3));
@@ -504,26 +529,55 @@ sais_plan_curve(struct vhd *vhd, sais_hardware_t *hw)
 	 * What a step typically peaks at on it, the middle of its build
 	 * steps' rows, is what a step with no history counts as.  Not the
 	 * most any step took: that was an asan ctest's 3.6GB on a 4GB VM,
-	 * and every new task on the VM was then held for the VM to empty
+	 * and every new task on the VM was then held for the VM to empty.
+	 * Two passes over the rows in order, since which rows are the
+	 * basis's is only settled here: count them, then take the middle.
 	 */
 	if (sqlite3_prepare_v2(vhd->pdb_metrics,
-			"SELECT peak_mem_rss FROM build_metrics WHERE "
-			"hardware = ?1 AND step > 2 AND peak_mem_rss > 0 "
-			"ORDER BY peak_mem_rss LIMIT 1 OFFSET (SELECT COUNT(*) "
-			"FROM build_metrics WHERE hardware = ?1 AND step > 2 "
-			"AND peak_mem_rss > 0) / 2", -1, &stmt, NULL) ==
-								SQLITE_OK) {
-		sqlite3_bind_text(stmt, 1, hw->name, -1, SQLITE_STATIC);
-		if (sqlite3_step(stmt) == SQLITE_ROW)
-			hw->mem_typ = (uint64_t)sqlite3_column_int64(stmt, 0);
+			"SELECT hardware, peak_mem_rss FROM build_metrics "
+			"WHERE (hardware = ?1 OR hardware GLOB ?2) AND "
+			"step > 2 AND peak_mem_rss > 0 ORDER BY peak_mem_rss",
+			-1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_text(stmt, 1, basis->name, -1, SQLITE_STATIC);
+		sqlite3_bind_text(stmt, 2, glob, -1, SQLITE_STATIC);
+
+		n = 0;
+		while (sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *hw = (const char *)
+						sqlite3_column_text(stmt, 0);
+
+			if (!hw)
+				continue;
+			sais_hardware_basis_name(hw, bn, sizeof(bn));
+			if (!strcmp(bn, basis->name))
+				n++;
+		}
+
+		half = n / 2;
+		sqlite3_reset(stmt);
+		while (n && sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *hw = (const char *)
+						sqlite3_column_text(stmt, 0);
+
+			if (!hw)
+				continue;
+			sais_hardware_basis_name(hw, bn, sizeof(bn));
+			if (strcmp(bn, basis->name))
+				continue;
+			if (!half--) {
+				basis->mem_typ = (uint64_t)
+						sqlite3_column_int64(stmt, 1);
+				break;
+			}
+		}
 		sqlite3_finalize(stmt);
 	}
 
-	sais_plan_curve_recalc(hw);
+	sais_plan_curve_recalc(basis);
 
 	lwsl_notice("%s: %s: %d rows, seen delivering %s cores\n",
-		    __func__, hw->name, rows,
-		    sais_plan_fmt_cap(hw, c, sizeof(c)));
+		    __func__, basis->name, rows,
+		    sais_plan_fmt_cap(basis, c, sizeof(c)));
 }
 
 /*
@@ -541,7 +595,7 @@ sais_plan_curve(struct vhd *vhd, sais_hardware_t *hw)
  */
 
 static int
-sais_plan_eff_opt(const sais_hardware_t *hw, int load)
+sais_plan_eff_opt(const sais_basis_t *basis, int load)
 {
 	int b = sais_plan_bucket(load * 100), n, best = 0, at = -1;
 
@@ -556,10 +610,10 @@ sais_plan_eff_opt(const sais_hardware_t *hw, int load)
 	for (n = b; n < SAIS_PLAN_RUNGS; n++) {
 		int eff;
 
-		if (!hw->n[n])
+		if (!basis->n[n])
 			continue;
 
-		eff = hw->seen[n] / sais_plan_ladder[n];
+		eff = basis->seen[n] / sais_plan_ladder[n];
 		if (eff > best) {
 			best = eff;
 			at = n;
@@ -569,14 +623,14 @@ sais_plan_eff_opt(const sais_hardware_t *hw, int load)
 	if (at >= 0) {
 		if (at == b)
 			best += (best * SAIS_PLAN_OPTIMISM_PCT) /
-					(100 * sais_plan_isqrt(hw->n[at]));
+					(100 * sais_plan_isqrt(basis->n[at]));
 		return best;
 	}
 
 	/* nothing at or above it: the nearest load below that has rows */
 	for (n = b - 1; n >= 0; n--)
-		if (hw->n[n])
-			return hw->seen[n] / sais_plan_ladder[n];
+		if (basis->n[n])
+			return basis->seen[n] / sais_plan_ladder[n];
 
 	return 1000;
 }
@@ -588,16 +642,16 @@ sais_plan_eff_opt(const sais_hardware_t *hw, int load)
  */
 
 static int
-sais_plan_deliver(const sais_hardware_t *hw, int load)
+sais_plan_deliver(const sais_basis_t *basis, int load)
 {
 	int64_t t;
 
 	if (load <= 0)
 		return 0;
 
-	t = (int64_t)load * sais_plan_eff_opt(hw, load);
-	if (hw->cap_x1000 && t > hw->cap_x1000)
-		t = hw->cap_x1000;
+	t = (int64_t)load * sais_plan_eff_opt(basis, load);
+	if (basis->cap_x1000 && t > basis->cap_x1000)
+		t = basis->cap_x1000;
 
 	return (int)t;
 }
@@ -614,7 +668,7 @@ sais_plan_sane(const sais_hardware_t *hw)
 	if (!hw)
 		return -1;
 
-	return sais_plan_most(hw) * 100;
+	return sais_plan_most(hw->basis) * 100;
 }
 
 /*
@@ -708,7 +762,7 @@ static void
 sais_plan_share(const sais_hardware_t *hw, struct sais_plan_sharer *s, int n,
 		int load)
 {
-	int left = sais_plan_deliver(hw, load), osum = 0, i, changed;
+	int left = sais_plan_deliver(hw->basis, load), osum = 0, i, changed;
 	char done[SAIS_PLAN_SHARERS];
 
 	memset(done, 0, sizeof(done));
@@ -756,7 +810,7 @@ sais_plan_account(struct vhd *vhd, sais_hardware_t *hw, lws_usec_t dt)
 	if (dt <= 0)
 		return;
 
-	sais_plan_curve(vhd, hw);
+	sais_plan_curve(vhd, hw->basis);
 	n = sais_plan_sharers(vhd, hw, s, NULL, 0, 0, &load);
 	sais_plan_share(hw, s, n, load);
 
@@ -858,7 +912,7 @@ sais_plan_squeezed(const sais_hardware_t *hw, struct sais_plan_sharer *s,
 		    (s[i].ul && (s[i].ul->idle || s[i].ul->step < 3)))
 			continue;
 
-		alone = sais_plan_deliver(hw, 1);
+		alone = sais_plan_deliver(hw->basis, 1);
 		if (alone > s[i].own)
 			alone = s[i].own;
 
@@ -1165,12 +1219,12 @@ sais_plan_mem_floor(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 	if (!hw)
 		return;
 
-	sais_plan_curve(vhd, hw);
-	if (!hw->mem_typ)
+	sais_plan_curve(vhd, hw->basis);
+	if (!hw->basis->mem_typ)
 		return;
 
-	task->est_peak_mem_kib = hw->mem_typ / 1024 > UINT_MAX ? UINT_MAX :
-					(unsigned int)(hw->mem_typ / 1024);
+	task->est_peak_mem_kib = hw->basis->mem_typ / 1024 > UINT_MAX ? UINT_MAX :
+					(unsigned int)(hw->basis->mem_typ / 1024);
 
 	/* once per step: it's offered again each time the builder refuses */
 	if (!strcmp(hw->floor_task, task->uuid) &&
@@ -1179,17 +1233,17 @@ sais_plan_mem_floor(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 	lws_strncpy(hw->floor_task, task->uuid, sizeof(hw->floor_task));
 	hw->floor_step = build_step;
 
-	lws_humanize(h, sizeof(h), hw->mem_typ, humanize_schema_si);
+	lws_humanize(h, sizeof(h), hw->basis->mem_typ, humanize_schema_si);
 	if (build_step)
 		sais_task_logf(vhd, task->uuid, "planner: step %d: nothing "
 			       "known of its memory here, counted as what a "
 			       "step typically peaks at on %s, %sB",
-			       build_step + 1, hw->name, h);
+			       build_step + 1, hw->basis->name, h);
 	else
 		sais_task_logf(vhd, task->uuid, "planner: nothing known of "
 			       "this task's memory here, counted as what a "
 			       "step typically peaks at on %s, %sB",
-			       hw->name, h);
+			       hw->basis->name, h);
 }
 
 /*
@@ -1254,7 +1308,7 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 	}
 
 	if (hw)
-		sais_plan_curve(vhd, hw);
+		sais_plan_curve(vhd, hw->basis);
 	sais_plan_step_load(vhd, key, sh, &st, sais_plan_sane(hw));
 
 	/*
@@ -1345,7 +1399,7 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 	if (st.kind == SAIS_PLAN_KIND_UNKNOWN) {
 		lo = sais_plan_rung_index(SAIS_PLAN_DEFAULT_PARALLEL);
 		for (i = lo; i < SAIS_PLAN_RUNGS; i++)
-			if (sais_plan_ladder[i] * 1000 <= hw->cap_x1000)
+			if (sais_plan_ladder[i] * 1000 <= hw->basis->cap_x1000)
 				lo = i;
 		hi = lo;
 	} else if (st.kind == SAIS_PLAN_KIND_SCALES) {
@@ -1370,11 +1424,11 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 		for (i = lo; i <= hi; i++) {
 			int d = sais_plan_ladder[i], own, got;
 
-			if (load + d > hw->ceiling)
+			if (load + d > hw->basis->ceiling)
 				break;
 			own = st.kind == SAIS_PLAN_KIND_FIXED ? plan->own :
 				d * sais_plan_step_scaling(&st, i);
-			got = sais_plan_deliver(hw, d);
+			got = sais_plan_deliver(hw->basis, d);
 			if (got > own)
 				got = own;
 			if (got > best_alone)
@@ -1392,7 +1446,7 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 		lws_usec_t wall = 0, proj = 0;
 
 		/* the load it may carry, idle slices aside, they give way */
-		if (load + d > hw->ceiling)
+		if (load + d > hw->basis->ceiling)
 			break;
 
 		fits++;
@@ -1445,7 +1499,7 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 				continue;
 			}
 		} else if (cand < SAIS_PLAN_FIRST_MIN_X1000 &&
-			   cand < hw->cap_x1000 / 2) {
+			   cand < hw->basis->cap_x1000 / 2) {
 			if (thin_r < 0 || d > sais_plan_ladder[thin_r]) {
 				thin_r		= i;
 				thin_share	= cand;
@@ -1507,7 +1561,7 @@ scored:
 			lws_strncpy(hw->wait_task, task->uuid,
 				    sizeof(hw->wait_task));
 			hw->wait_step = build_step + 1;
-			sais_plan_fmt_cap(hw, c, sizeof(c));
+			sais_plan_fmt_cap(hw->basis, c, sizeof(c));
 
 			if (cands)
 				sais_task_logf(vhd, task->uuid,
@@ -1596,7 +1650,7 @@ scored:
 				sais_task_logf(vhd, task->uuid,
 					"planner: step %d: waits for %s: "
 					"load %d of up to %d, nothing more "
-					"fits", build_step + 1, hw->name, load, hw->ceiling);
+					"fits", build_step + 1, hw->name, load, hw->basis->ceiling);
 			sais_list_builders(vhd);
 		}
 
@@ -1633,7 +1687,7 @@ scored:
 		lws_humanize(d3 + 2, sizeof(d3) - 2, (uint64_t)best_wall,
 			     humanize_schema_us);
 	}
-	sais_plan_fmt_cap(hw, c, sizeof(c));
+	sais_plan_fmt_cap(hw->basis, c, sizeof(c));
 
 	/*
 	 * The builder may refuse the step, for memory say, and it's offered
@@ -1656,7 +1710,7 @@ scored:
 		       load + plan->demand,
 		       sais_plan_fmt_cores(d1, sizeof(d1), best_share), c, d3,
 		       best_r == probe_r ? " to see if more -j pays" : "",
-		       hw->n[sais_plan_bucket((load + plan->demand) * 100)] ?
+		       hw->basis->n[sais_plan_bucket((load + plan->demand) * 100)] ?
 				"" : ", a load not measured yet");
 }
 
@@ -1679,17 +1733,17 @@ sais_planner_room(struct vhd *vhd, sai_plat_t *sp, int for_idle)
 	if (!hw)
 		return 1;
 
-	sais_plan_curve(vhd, hw);
+	sais_plan_curve(vhd, hw->basis);
 	sais_hardware_touch(vhd, hw);
 
 	load = for_idle ? hw->load : hw->load - hw->load_idle;
 	if (load <= 0)
 		return 1;
 
-	if (load + 1 > hw->ceiling)
+	if (load + 1 > hw->basis->ceiling)
 		return 0;
 
-	if (!hw->cap_x1000)
+	if (!hw->basis->cap_x1000)
 		return 1;
 
 	if (for_idle) {
@@ -1698,7 +1752,7 @@ sais_planner_room(struct vhd *vhd, sai_plat_t *sp, int for_idle)
 		for (i = 0; i < n; i++)
 			used += s[i].share;
 
-		return sais_plan_deliver(hw, all + 1) - used >= 1000;
+		return sais_plan_deliver(hw->basis, all + 1) - used >= 1000;
 	}
 
 	n = sais_plan_sharers(vhd, hw, s, NULL, 1, SAIS_PLAN_GIT_OWN_X1000,
@@ -1765,7 +1819,7 @@ sais_planner_row_annotate(struct vhd *vhd, sai_build_metric_t *m)
 	cores_x1000 = 0;
 
 	if (sp->hw)
-		sais_plan_curve(vhd, sp->hw);
+		sais_plan_curve(vhd, sp->hw->basis);
 
 	if (sqlite3_prepare_v2(vhd->pdb_metrics,
 			"SELECT MIN(us_cpu_user + us_cpu_sys), "
@@ -1817,14 +1871,15 @@ sais_planner_metric_arrived(struct vhd *vhd, const sai_build_metric_t *m)
 	if (hw) {
 		int rate, useful = 0, was, at = 0, got = 0, best_at = 0,
 		    best = 0, rose = 0;
+		sais_basis_t *basis = hw->basis;
 		lws_usec_t start, end;
 		char c[16];
 
-		sais_plan_curve(vhd, hw);
-		was = hw->ceiling;
-		/* the first row on a machine is what's typical there until a restart */
-		if (!hw->mem_typ && m->step > 2)
-			hw->mem_typ = m->peak_mem_rss;
+		sais_plan_curve(vhd, basis);
+		was = basis->ceiling;
+		/* the first row on a basis is what's typical there until a restart */
+		if (!basis->mem_typ && m->step > 2)
+			basis->mem_typ = m->peak_mem_rss;
 
 		/*
 		 * The cores it got, with those that ran with it, are cores
@@ -1837,48 +1892,60 @@ sais_planner_metric_arrived(struct vhd *vhd, const sai_build_metric_t *m)
 					  m->us_cpu_user + m->us_cpu_sys,
 					  m->ref_cpu, &start, &end, &useful);
 		if (m->step > 2 && rate &&
-		    sais_plan_row_add(hw, start, end, rate, useful,
-				      m->load_x100)) {
+		    sais_plan_row_add(basis, hw->name, start, end, rate,
+				      useful, m->load_x100)) {
 			rose = 1;
-			sais_plan_fmt_cap(hw, c, sizeof(c));
+			sais_plan_fmt_cap(basis, c, sizeof(c));
 			lwsl_notice("%s: %s: seen delivering %s "
-				    "cores\n", __func__, hw->name,
+				    "cores\n", __func__, basis->name,
 				    c);
 			sais_task_logf(vhd, m->task_uuid, "planner: step %d: "
 				       "from this, %s is seen delivering "
-				       "%s cores", m->step, hw->name,
+				       "%s cores", m->step, basis->name,
 				       c);
 		}
 
 		/*
 		 * The most it may carry follows its capacity and its curve:
-		 * when a row moves it, the task's log says why
+		 * when a row moves it, the task's log says why, and every
+		 * machine of the basis looks at its work again, since what
+		 * was waiting on any of them for the load to drop may fit now
 		 */
-		sais_plan_curve_recalc(hw);
-		if (hw->ceiling != was) {
+		sais_plan_curve_recalc(basis);
+		if (basis->ceiling != was) {
 			char d1[24], d2[24];
 
-			if (sais_plan_slows(hw, &at, &got, &best_at, &best) ==
-								hw->ceiling)
+			if (sais_plan_slows(basis, &at, &got, &best_at, &best) ==
+								basis->ceiling)
 				sais_task_logf(vhd, m->task_uuid, "planner: "
 					"step %d: from this, %s is seen "
 					"delivering %s cores at load %d, "
 					"against %s at load %d: allowing up to "
-					"%d from now", m->step, hw->name,
+					"%d from now", m->step, basis->name,
 					sais_plan_fmt_cores(d1, sizeof(d1), got),
 					at,
 					sais_plan_fmt_cores(d2, sizeof(d2), best),
-					best_at, hw->ceiling);
+					best_at, basis->ceiling);
 			else
 				sais_task_logf(vhd, m->task_uuid, "planner: "
 					"step %d: from this, %s is "
-					"allowed up to %d", m->step, hw->name, hw->ceiling);
+					"allowed up to %d", m->step,
+					basis->name, basis->ceiling);
 			lwsl_notice("%s: %s: allowing up to %d (was "
-				    "%d)\n", __func__, hw->name,
-				    hw->ceiling, was);
+				    "%d)\n", __func__, basis->name,
+				    basis->ceiling, was);
+
+			lws_start_foreach_dll(struct lws_dll2 *, p,
+					      vhd->hardware_owner.head) {
+				sais_hardware_t *h = lws_container_of(p,
+						sais_hardware_t, list);
+
+				if (h->basis == basis && h != hw)
+					sais_hardware_kick(vhd, h);
+			} lws_end_foreach_dll(p);
 		}
 
-		if (rose || hw->ceiling != was)
+		if (rose || basis->ceiling != was)
 			sais_list_builders(vhd);
 	}
 
@@ -1920,7 +1987,9 @@ sais_planner_task_ended(struct vhd *vhd, const char *task_uuid, int failed)
  * it, in the way \p what says.  That says nothing about the task, which goes
  * back in the queue, and everything about the machine: that load is more
  * than it can hold, whatever its rows say about its cpu, so it isn't put
- * there again, until the server restarts.
+ * there again, until the server restarts.  It's the basis that learns it:
+ * what ran one VM of a basis image out of memory will do the same to the
+ * next.
  *
  * The load is the mean over the step's run, from the integral, not what's
  * left now: when a dozen steps die of the same thing their ends are
@@ -1939,7 +2008,7 @@ sais_plan_hw_hurt(struct vhd *vhd, sai_plat_t *sp, const char *task_uuid,
 	if (!hw)
 		return;
 
-	sais_plan_curve(vhd, hw);
+	sais_plan_curve(vhd, hw->basis);
 
 	if (sais_is_task_inflight(vhd, NULL, task_uuid, &ul))
 		load = sais_hardware_step_load(vhd, sp, ul);
@@ -1952,19 +2021,19 @@ sais_plan_hw_hurt(struct vhd *vhd, sai_plat_t *sp, const char *task_uuid,
 	if (load < 2)
 		load = 2; /* so the cap below it is at least 1 */
 
-	if (hw->hurt_load >= 0 && load >= hw->hurt_load)
+	if (hw->basis->hurt_load >= 0 && load >= hw->basis->hurt_load)
 		return;
 
-	hw->hurt_load = load;
-	lws_strncpy(hw->hurt, what, sizeof(hw->hurt));
-	sais_plan_curve_recalc(hw);
+	hw->basis->hurt_load = load;
+	lws_strncpy(hw->basis->hurt, what, sizeof(hw->basis->hurt));
+	sais_plan_curve_recalc(hw->basis);
 
 	lwsl_warn("%s: %s: %s at load %d, allowing up to %d from "
-		  "now\n", __func__, hw->name, what, load,
-		  hw->ceiling);
+		  "now\n", __func__, hw->basis->name, what, load,
+		  hw->basis->ceiling);
 	sais_task_logf(vhd, task_uuid, "planner: %s %s at load %d: "
-		       "allowing up to %d from now", hw->name, what,
-		       load, hw->ceiling);
+		       "allowing up to %d from now", hw->basis->name, what,
+		       load, hw->basis->ceiling);
 	sais_list_builders(vhd);
 }
 
@@ -2032,7 +2101,7 @@ sais_planner_task_timeout(struct vhd *vhd, sai_plat_t *sp,
 	if (n)
 		return 0;
 
-	sais_plan_curve(vhd, hw);
+	sais_plan_curve(vhd, hw->basis);
 	sais_plan_step_load(vhd, key, sh, &st, sais_plan_sane(hw));
 
 	/*

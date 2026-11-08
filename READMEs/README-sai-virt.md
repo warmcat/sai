@@ -4,6 +4,8 @@
 
 When `sai-virt` detects a pending job queue for a platform it supports, it spawns a transient clone of a "basis" VM for that platform. Once the VM finishes the build or stays idle, it is destroyed, and the next one starts again from the pristine basis image.
 
+To `sai-server`, each spawned VM is a machine of its own, with the cores and memory the basis domain gives it, under the name `sai-virt` gives the VM, `sai-vm-<name>-<n>`; but the planner knows every VM of one basis image is the same machine, and plans each from what all of them have done, see "One machine over again" in README-planner.md.
+
 ---
 
 ## 1. Installation & Service Setup

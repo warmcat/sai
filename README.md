@@ -582,7 +582,11 @@ in both confs, at the top level next to `"host"`:
 ```
 
 A VM with its own reserved cores and memory is its own hardware, and needs
-nothing.
+nothing.  The VMs `sai-virt` spawns are like that, and each is its own
+machine under the name `sai-virt` gives it, `sai-vm-<basis>-<n>`; but every
+VM of one basis image is the same machine over again, so the planner learns
+about them together, see "One machine over again" in
+READMEs/README-planner.md.
 
 sai-web shows each platform with the name of its hardware: platforms showing
 the same name are on the same machine as far as the server is concerned, and

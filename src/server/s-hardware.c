@@ -28,6 +28,13 @@
  * the logs and on the web next to each platform, so the ones that share a
  * machine can be seen to.
  *
+ * Each group belongs to a basis, what the planner has learned about that
+ * kind of machine, see sais_basis_t.  A machine is normally its own basis.
+ * The VMs sai-virt spawns from one basis image are identical, with their own
+ * cores and memory each, so each is its own machine for load but they share
+ * a basis, found from the name sai-virt gives them, see
+ * sais_hardware_basis_name().
+ *
  * The group keeps the machine's load: the demand of every step in flight on
  * any of its platforms, where a step's demand is the -j it was given if it
  * scales with it and 1 if it doesn't, see s-planner.c.  Alongside the load
@@ -60,6 +67,74 @@ sais_hardware_find(struct vhd *vhd, const char *name)
 }
 
 /*
+ * The basis a machine of this hardware name belongs to.  sai-virt names the
+ * VMs it spawns from a basis image "sai-vm-<basis>-<n>", n being the slot,
+ * see saiv_libvirt_name_is_ours() in v-libvirt.c, which this follows: the
+ * basis of one of those is the name without the slot.  Anything else is its
+ * own basis.  If sai-virt comes to say which basis a VM is from itself, this
+ * is the one place that would change.
+ */
+
+void
+sais_hardware_basis_name(const char *hardware, char *basis, size_t len)
+{
+	const char *dash = strrchr(hardware, '-'), *q;
+
+	lws_strncpy(basis, hardware, len);
+
+	if (strncmp(hardware, "sai-vm-", 7) || !dash ||
+	    dash < hardware + 7 || !dash[1])
+		return;
+
+	for (q = dash + 1; *q >= '0' && *q <= '9'; q++)
+		;
+	if (*q || q - (dash + 1) > 5)
+		return;
+
+	if ((size_t)(dash - hardware) < len)
+		basis[dash - hardware] = '\0';
+}
+
+static sais_basis_t *
+sais_basis_find(struct vhd *vhd, const char *name)
+{
+	lws_start_foreach_dll(struct lws_dll2 *, p, vhd->basis_owner.head) {
+		sais_basis_t *b = lws_container_of(p, sais_basis_t, list);
+
+		if (!strcmp(b->name, name))
+			return b;
+	} lws_end_foreach_dll(p);
+
+	return NULL;
+}
+
+/* the basis for a hardware name, made if it's the first machine of it */
+
+static sais_basis_t *
+sais_basis_attach(struct vhd *vhd, const char *hardware)
+{
+	sais_basis_t *b;
+	char name[96];
+
+	sais_hardware_basis_name(hardware, name, sizeof(name));
+
+	b = sais_basis_find(vhd, name);
+	if (b)
+		return b;
+
+	b = malloc(sizeof(*b));
+	if (!b)
+		return NULL;
+
+	memset(b, 0, sizeof(*b));
+	b->hurt_load = -1;
+	lws_strncpy(b->name, name, sizeof(b->name));
+	lws_dll2_add_tail(&b->list, &vhd->basis_owner);
+
+	return b;
+}
+
+/*
  * A platform registered, or registered again: put it in the group for the
  * hardware it says it's on, making the group if it's the first we heard of
  * that machine.
@@ -77,12 +152,21 @@ sais_hardware_attach(struct vhd *vhd, sai_plat_t *sp)
 
 		memset(hw, 0, sizeof(*hw));
 		hw->vhd		= vhd;
-		hw->hurt_load	= -1;
 		hw->load_since	= lws_now_usecs();
 		lws_strncpy(hw->name, sp->hardware, sizeof(hw->name));
+		hw->basis = sais_basis_attach(vhd, hw->name);
+		if (!hw->basis) {
+			free(hw);
+			return;
+		}
 		lws_dll2_add_tail(&hw->list, &vhd->hardware_owner);
 
-		lwsl_notice("%s: new hardware %s\n", __func__, hw->name);
+		if (strcmp(hw->basis->name, hw->name))
+			lwsl_notice("%s: new hardware %s, of basis %s\n",
+				    __func__, hw->name, hw->basis->name);
+		else
+			lwsl_notice("%s: new hardware %s\n", __func__,
+				    hw->name);
 	}
 
 	if (sp->hw != hw)
@@ -290,7 +374,7 @@ sais_hardware_describe(const sai_plat_t *sp, char *info, size_t info_len)
 		return;
 	}
 
-	if (!hw->curve_loaded) {
+	if (!hw->basis->curve_loaded) {
 		lws_snprintf(info, info_len, "%s: load %d", hw->name,
 			     hw->load);
 		return;
@@ -301,21 +385,21 @@ sais_hardware_describe(const sai_plat_t *sp, char *info, size_t info_len)
 		lws_snprintf(idle, sizeof(idle), " (%d idle)", hw->load_idle);
 
 	upto[0] = '\0';
-	if (hw->ceiling)
-		lws_snprintf(upto, sizeof(upto), " of up to %d", hw->ceiling);
+	if (hw->basis->ceiling)
+		lws_snprintf(upto, sizeof(upto), " of up to %d", hw->basis->ceiling);
 
-	if (hw->cap_x1000)
+	if (hw->basis->cap_x1000)
 		lws_snprintf(cores, sizeof(cores), ", %s of %s cores",
 			     sais_plan_fmt_cores(c1, sizeof(c1),
 					sais_plan_delivered(hw->vhd, hw)),
 			     sais_plan_fmt_cores(c2, sizeof(c2),
-						 hw->cap_x1000));
+						 hw->basis->cap_x1000));
 	else
 		lws_strncpy(cores, " (nothing measured yet)", sizeof(cores));
 
 	hurt[0] = '\0';
-	if (hw->hurt_load >= 0)
-		lws_snprintf(hurt, sizeof(hurt), " (%s)", hw->hurt);
+	if (hw->basis->hurt_load >= 0)
+		lws_snprintf(hurt, sizeof(hurt), " (%s)", hw->basis->hurt);
 
 	lws_snprintf(info, info_len, "%s: load %d%s%s%s%s", hw->name,
 		     hw->load, idle, upto, cores, hurt);
@@ -352,5 +436,13 @@ sais_hardware_destroy(struct vhd *vhd)
 
 		lws_dll2_remove(&hw->list);
 		free(hw);
+	} lws_end_foreach_dll_safe(p, p1);
+
+	lws_start_foreach_dll_safe(struct lws_dll2 *, p, p1,
+				   vhd->basis_owner.head) {
+		sais_basis_t *b = lws_container_of(p, sais_basis_t, list);
+
+		lws_dll2_remove(&b->list);
+		free(b);
 	} lws_end_foreach_dll_safe(p, p1);
 }

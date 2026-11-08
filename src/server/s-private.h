@@ -343,27 +343,18 @@ typedef struct sais_failed_task {
 extern const int sais_plan_ladder[SAIS_PLAN_RUNGS];
 
 /*
- * The platforms that run on one machine, see s-hardware.c.  Whatever runs on
- * any of them takes cpu, memory and disk from the others.  They're grouped by
- * the hardware name their builder gives, which is how the machine is known
- * everywhere: in the logs, and on the web so the platforms that share a
- * machine can be seen to.
- *
- * The machine's load is the demand of the steps in flight on all its
- * platforms, see sai_uuid_list_t.demand, and its load integral, demand x us
- * since the server started, lets a step's mean load over its run be found
- * when its row lands.  What the rows say the machine does at each load is
- * its curve: see s-planner.c for how it's read and what it decides.
+ * What the planner knows about a kind of machine, from the metrics rows of
+ * the steps that ran on it: see s-planner.c for how it's read and what it
+ * decides.  Normally a machine is its own basis, and the two have the same
+ * name.  The VMs sai-virt spawns from one basis image are the same machine
+ * over again, with the same cores and memory, under slot names that come
+ * and go, sai-vm-<basis>-<n>: they share one basis, so each is planned from
+ * what all of them have shown, while each carries its own load, see
+ * sais_hardware_t.
  */
-typedef struct sais_hardware {
-	lws_dll2_t		list;		/* vhd->hardware_owner */
-	struct vhd		*vhd;
-	char			name[96];	/* sai_plat_t.hardware */
-
-	int			load;		/* demand in flight now */
-	int			load_idle;	/*   ... of which idle slices */
-	lws_usec_t		load_since;
-	uint64_t		load_integral;	/* demand x us */
+typedef struct sais_basis {
+	lws_dll2_t		list;		/* vhd->basis_owner */
+	char			name[96];	/* sais_hardware_basis_name() */
 
 	/*
 	 * its curve: per load bucket, rows filed there and the most cores of
@@ -374,17 +365,48 @@ typedef struct sais_hardware {
 	char			curve_loaded;
 	/* the most cores it was seen delivering at once, x1000, 0 unknown */
 	int			cap_x1000;
-	/* the newest rows, to add up those that ran together */
+	/*
+	 * The newest rows, to add up those that ran together.  Shared by the
+	 * machines of the basis, so it turns over that much faster, and each
+	 * row says which machine it ran on: only rows from the same machine
+	 * ran together, two VMs' steps at once aren't one machine's cores.
+	 */
 	struct {
 		lws_usec_t	start, end;
 		int		rate;		/* cores x1000 it delivered to it */
 		int		useful;		/* ... of which were its reference work */
+		char		hw[96];		/* the machine, sais_hardware_t.name */
 	}			ring[SAIS_PLAN_CAP_RING];
 	int			ring_next;
 	int			ceiling;	/* the most demand it may carry, 0 no limit */
 	int			hurt_load;	/* a load that hurt it, -1 never */
 	char			hurt[24];	/* how: "ran out of memory" */
 	uint64_t		mem_typ;	/* what a step typically peaks at on it */
+} sais_basis_t;
+
+/*
+ * The platforms that run on one machine, see s-hardware.c.  Whatever runs on
+ * any of them takes cpu, memory and disk from the others.  They're grouped by
+ * the hardware name their builder gives, which is how the machine is known
+ * everywhere: in the logs, and on the web so the platforms that share a
+ * machine can be seen to.
+ *
+ * The machine's load is the demand of the steps in flight on all its
+ * platforms, see sai_uuid_list_t.demand, and its load integral, demand x us
+ * since the server started, lets a step's mean load over its run be found
+ * when its row lands.  What the machine is like, its curve and the rest, is
+ * its basis's: see sais_basis_t.
+ */
+typedef struct sais_hardware {
+	lws_dll2_t		list;		/* vhd->hardware_owner */
+	struct vhd		*vhd;
+	char			name[96];	/* sai_plat_t.hardware */
+	sais_basis_t		*basis;		/* what it's like, never NULL */
+
+	int			load;		/* demand in flight now */
+	int			load_idle;	/*   ... of which idle slices */
+	lws_usec_t		load_since;
+	uint64_t		load_integral;	/* demand x us */
 
 	/* so a step's wait is logged once */
 	char			wait_task[65];
@@ -459,6 +481,7 @@ struct vhd {
 	sqlite3			*pdb_metrics;
 	lws_sorted_usec_list_t	sul_metrics_migrate; /* see s-metrics.c */
 	lws_dll2_owner_t	hardware_owner; /* sais_hardware_t, s-hardware.c */
+	lws_dll2_owner_t	basis_owner;	/* sais_basis_t, s-hardware.c */
 
 	lws_dll2_owner_t	sqlite3_cache; /* sais_sqlite_cache_t */
 	lws_dll2_owner_t	tasklog_cache;
@@ -904,6 +927,10 @@ sais_planner_task_timeout(struct vhd *vhd, sai_plat_t *sp,
 
 sais_hardware_t *
 sais_hardware_find(struct vhd *vhd, const char *name);
+
+/* the name of the basis a machine of this hardware name belongs to */
+void
+sais_hardware_basis_name(const char *hardware, char *basis, size_t len);
 
 void
 sais_hardware_attach(struct vhd *vhd, sai_plat_t *sp);

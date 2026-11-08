@@ -123,6 +123,18 @@ below it that has some, and a load seen few times a little better than it
 was: a tenth better once, less with more.  Rows older than 14 days don't
 shape the curve when the server starts.
 
+**One machine over again.**  The VMs `sai-virt` spawns from one basis image
+are the same machine each time, the same cores and memory, under slot names
+that come and go, `sai-vm-<basis>-<n>`.  Each of them is its own machine
+for load, since each has its own cores, but what the rows say about one
+holds for all of them, so they share a basis, `sai-vm-<basis>`: the
+capacity, the curve, what a step typically peaks at and a load that hurt
+one are learned from every slot's rows and applied to each.  The rows
+stay filed under the slot that ran them.  A machine that isn't one of
+those is its own basis, under its own name.  In the task's log, the lines
+about load name the machine and the lines about what was learned name the
+basis, which for any other machine is the same name.
+
 **How far the load goes.**  The machine carries at most twice its capacity
 in demand, so each unit has half a core: the steps on a machine are never
 all busy at once, one waits on the network while another waits on the
