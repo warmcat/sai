@@ -217,21 +217,21 @@ start needs a whole core nothing wants, so idle can't push out idle.
 The task's log says what was decided for each step, in those terms:
 
 ```
-planner: step 3: -j4 (uses -j), hw2 load 2 -> 6, gets 3.8 of 7.9 cores, 1:12min
-planner: step 4: -j1 (doesn't use -j), hw2 load 6 -> 7, gets 0.9 of 7.9 cores, 41.2s
-planner: step 4: -j6 (uses -j), hw2 load 0 -> 6, gets 5.1 of 5.1 cores, 58.0s to see if more -j pays
-planner: step 3: waits for hw2: at load 23 it would get 0.3 of 7.9 cores at -j1 and take 35:22min, the builder stops it at 30:00min
-planner: step 3: waits for hw2: starting this at -j4 would leave a step that has run for 9:10min finishing at 26:40min of the 30:00min its builder allows
-planner: step 3: waits for hw2: load 6 is getting 7.6 of 7.9 cores, starting this at -j2 would make it 7.1
-planner: step 3: waits for hw2: at load 14 it would get 0.3 cores against 0.9 alone, and can't use -j to make that up
-planner: step 4: waits for hw2: starting this at -j8 would leave a step that counts 1 with 0.4 cores against 0.9 alone
-planner: step 5: from this, hw2 is seen delivering 8.3 cores
-planner: step 5: from this, hw2 is allowed up to 17
-planner: step 4: from this, hw2 is seen delivering 5.1 cores at load 24, against 8.2 at load 12: allowing up to 16 from now
+planner: step 3: -j4 (uses -j), rv2 load 2 -> 6, gets 3.8 of 7.9 cores, 1:12min
+planner: step 4: -j1 (doesn't use -j), rv2 load 6 -> 7, gets 0.9 of 7.9 cores, 41.2s
+planner: step 4: -j6 (uses -j), rv2 load 0 -> 6, gets 5.1 of 5.1 cores, 58.0s to see if more -j pays
+planner: step 3: waits for rv2: at load 23 it would get 0.3 of 7.9 cores at -j1 and take 35:22min, the builder stops it at 30:00min
+planner: step 3: waits for rv2: starting this at -j4 would leave a step that has run for 9:10min finishing at 26:40min of the 30:00min its builder allows
+planner: step 3: waits for rv2: load 6 is getting 7.6 of 7.9 cores, starting this at -j2 would make it 7.1
+planner: step 3: waits for rv2: at load 14 it would get 0.3 cores against 0.9 alone, and can't use -j to make that up
+planner: step 4: waits for rv2: starting this at -j8 would leave a step that counts 1 with 0.4 cores against 0.9 alone
+planner: step 5: from this, rv2 is seen delivering 8.3 cores
+planner: step 5: from this, rv2 is allowed up to 17
+planner: step 4: from this, rv2 is seen delivering 5.1 cores at load 24, against 8.2 at load 12: allowing up to 16 from now
 ```
 
 The builder list in sai-web says against each platform what its machine is
-carrying and delivering, eg, `hw2: load 6 of up to 17, 7.6 of 7.9 cores`,
+carrying and delivering, eg, `rv2: load 6 of up to 17, 7.6 of 7.9 cores`,
 and when a step on the machine is waiting for the load to drop, the
 platforms on it say so.
 

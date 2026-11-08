@@ -345,8 +345,9 @@ extern const int sais_plan_ladder[SAIS_PLAN_RUNGS];
 /*
  * The platforms that run on one machine, see s-hardware.c.  Whatever runs on
  * any of them takes cpu, memory and disk from the others.  They're grouped by
- * the hardware name their builder gives, and numbered in the order the server
- * first saw them, so the web can show which platforms share a machine.
+ * the hardware name their builder gives, which is how the machine is known
+ * everywhere: in the logs, and on the web so the platforms that share a
+ * machine can be seen to.
  *
  * The machine's load is the demand of the steps in flight on all its
  * platforms, see sai_uuid_list_t.demand, and its load integral, demand x us
@@ -358,7 +359,6 @@ typedef struct sais_hardware {
 	lws_dll2_t		list;		/* vhd->hardware_owner */
 	struct vhd		*vhd;
 	char			name[96];	/* sai_plat_t.hardware */
-	int			index;		/* 1-based */
 
 	int			load;		/* demand in flight now */
 	int			load_idle;	/*   ... of which idle slices */

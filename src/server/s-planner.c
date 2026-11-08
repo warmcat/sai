@@ -521,8 +521,8 @@ sais_plan_curve(struct vhd *vhd, sais_hardware_t *hw)
 
 	sais_plan_curve_recalc(hw);
 
-	lwsl_notice("%s: hw%d (%s): %d rows, seen delivering %s cores\n",
-		    __func__, hw->index, hw->name, rows,
+	lwsl_notice("%s: %s: %d rows, seen delivering %s cores\n",
+		    __func__, hw->name, rows,
 		    sais_plan_fmt_cap(hw, c, sizeof(c)));
 }
 
@@ -1183,13 +1183,13 @@ sais_plan_mem_floor(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 	if (build_step)
 		sais_task_logf(vhd, task->uuid, "planner: step %d: nothing "
 			       "known of its memory here, counted as what a "
-			       "step typically peaks at on hw%d, %sB",
-			       build_step + 1, hw->index, h);
+			       "step typically peaks at on %s, %sB",
+			       build_step + 1, hw->name, h);
 	else
 		sais_task_logf(vhd, task->uuid, "planner: nothing known of "
 			       "this task's memory here, counted as what a "
-			       "step typically peaks at on hw%d, %sB",
-			       hw->index, h);
+			       "step typically peaks at on %s, %sB",
+			       hw->name, h);
 }
 
 /*
@@ -1511,10 +1511,10 @@ scored:
 
 			if (cands)
 				sais_task_logf(vhd, task->uuid,
-					"planner: step %d: waits for hw%d: "
+					"planner: step %d: waits for %s: "
 					"load %d is getting %s of %s cores, "
 					"starting this at -j%d would make it "
-					"%s", build_step + 1, hw->index, load,
+					"%s", build_step + 1, hw->name, load,
 					sais_plan_fmt_cores(d1, sizeof(d1),
 							    wait_rate), c,
 					sais_plan_ladder[best_r],
@@ -1531,31 +1531,32 @@ scored:
 					     (uint64_t)victim.limit,
 					     humanize_schema_us);
 				sais_task_logf(vhd, task->uuid,
-					"planner: step %d: waits for hw%d: "
+					"planner: step %d: waits for %s: "
 					"starting this at -j%d would leave a "
 					"step that has run for %s finishing "
 					"at %s of the %s its builder allows",
-					build_step + 1, hw->index,
+					build_step + 1, hw->name,
 					sais_plan_ladder[victim_r], d1, d2,
 					d3);
 			} else if (squeezed_r >= 0 && !squeezed.ul)
 				sais_task_logf(vhd, task->uuid,
-					"planner: step %d: waits for hw%d: at "
-					"load %d it would get %s cores against "
-					"%s alone, and can't use -j to make "
-					"that up", build_step + 1,
-					hw->index, load,
+					"planner: step %d: waits for %s: "
+					"at load %d it would get %s cores "
+					"against %s alone, and can't use -j to "
+					"make that up", build_step + 1,
+					hw->name, load,
 					sais_plan_fmt_cores(d1, sizeof(d1),
 							    squeezed.share),
 					sais_plan_fmt_cores(d2, sizeof(d2),
 							    squeezed.alone));
 			else if (squeezed_r >= 0)
 				sais_task_logf(vhd, task->uuid,
-					"planner: step %d: waits for hw%d: "
+					"planner: step %d: waits for %s: "
 					"starting this at -j%d would leave a "
 					"step that counts 1 with %s cores "
 					"against %s alone", build_step + 1,
-					hw->index, sais_plan_ladder[squeezed_r],
+					hw->name,
+					sais_plan_ladder[squeezed_r],
 					sais_plan_fmt_cores(d1, sizeof(d1),
 							    squeezed.share),
 					sais_plan_fmt_cores(d2, sizeof(d2),
@@ -1566,36 +1567,36 @@ scored:
 				lws_humanize(d2, sizeof(d2), (uint64_t)limit,
 					     humanize_schema_us);
 				sais_task_logf(vhd, task->uuid,
-					"planner: step %d: waits for hw%d: at "
-					"load %d it would get %s of %s cores "
+					"planner: step %d: waits for %s: "
+					"at load %d it would get %s of %s cores "
 					"at -j%d and take %s, the builder "
 					"stops it at %s", build_step + 1,
-					hw->index, load,
+					hw->name, load,
 					sais_plan_fmt_cores(d1, sizeof(d1),
 							    slow_share), c,
 					sais_plan_ladder[slow_r], d3, d2);
 			} else if (thin_r >= 0)
 				sais_task_logf(vhd, task->uuid,
-					"planner: step %d: waits for hw%d: at "
-					"load %d it would get %s of %s cores "
+					"planner: step %d: waits for %s: "
+					"at load %d it would get %s of %s cores "
 					"at -j%d, too little for a first run "
 					"here to be sure of finishing",
-					build_step + 1, hw->index, load,
+					build_step + 1, hw->name,
+					load,
 					sais_plan_fmt_cores(d1, sizeof(d1),
 							    thin_share), c,
 					sais_plan_ladder[thin_r]);
 			else if (fits)
 				sais_task_logf(vhd, task->uuid,
-					"planner: step %d: waits for hw%d: "
+					"planner: step %d: waits for %s: "
 					"load %d, nothing it could start at "
 					"gets a share", build_step + 1,
-					hw->index, load);
+					hw->name, load);
 			else
 				sais_task_logf(vhd, task->uuid,
-					"planner: step %d: waits for hw%d: "
+					"planner: step %d: waits for %s: "
 					"load %d of up to %d, nothing more "
-					"fits", build_step + 1, hw->index,
-					load, hw->ceiling);
+					"fits", build_step + 1, hw->name, load, hw->ceiling);
 			sais_list_builders(vhd);
 		}
 
@@ -1617,8 +1618,8 @@ scored:
 	if (hw->load_idle && best_share < best_own &&
 	    sais_plan_yield_idle(vhd, hw))
 		sais_task_logf(vhd, task->uuid, "planner: step %d: an idle "
-			       "slice on hw%d is giving way to it",
-			       build_step + 1, hw->index);
+			       "slice on %s is giving way to it",
+			       build_step + 1, hw->name);
 
 	mem = sais_plan_step_mem(&st, best_r);
 	if (mem)
@@ -1648,10 +1649,10 @@ scored:
 	hw->start_demand	= plan->demand;
 	hw->start_load		= load;
 
-	sais_task_logf(vhd, task->uuid, "planner: step %d: -j%d (%s), hw%d "
+	sais_task_logf(vhd, task->uuid, "planner: step %d: -j%d (%s), %s "
 		       "load %d -> %d, gets %s of %s cores%s%s%s",
 		       build_step + 1, task->parallel,
-		       sais_plan_kind_name(st.kind), hw->index, load,
+		       sais_plan_kind_name(st.kind), hw->name, load,
 		       load + plan->demand,
 		       sais_plan_fmt_cores(d1, sizeof(d1), best_share), c, d3,
 		       best_r == probe_r ? " to see if more -j pays" : "",
@@ -1840,12 +1841,13 @@ sais_planner_metric_arrived(struct vhd *vhd, const sai_build_metric_t *m)
 				      m->load_x100)) {
 			rose = 1;
 			sais_plan_fmt_cap(hw, c, sizeof(c));
-			lwsl_notice("%s: hw%d (%s): seen delivering %s "
-				    "cores\n", __func__, hw->index, hw->name,
+			lwsl_notice("%s: %s: seen delivering %s "
+				    "cores\n", __func__, hw->name,
 				    c);
 			sais_task_logf(vhd, m->task_uuid, "planner: step %d: "
-				       "from this, hw%d is seen delivering %s "
-				       "cores", m->step, hw->index, c);
+				       "from this, %s is seen delivering "
+				       "%s cores", m->step, hw->name,
+				       c);
 		}
 
 		/*
@@ -1859,21 +1861,20 @@ sais_planner_metric_arrived(struct vhd *vhd, const sai_build_metric_t *m)
 			if (sais_plan_slows(hw, &at, &got, &best_at, &best) ==
 								hw->ceiling)
 				sais_task_logf(vhd, m->task_uuid, "planner: "
-					"step %d: from this, hw%d is seen "
+					"step %d: from this, %s is seen "
 					"delivering %s cores at load %d, "
 					"against %s at load %d: allowing up to "
-					"%d from now", m->step, hw->index,
+					"%d from now", m->step, hw->name,
 					sais_plan_fmt_cores(d1, sizeof(d1), got),
 					at,
 					sais_plan_fmt_cores(d2, sizeof(d2), best),
 					best_at, hw->ceiling);
 			else
 				sais_task_logf(vhd, m->task_uuid, "planner: "
-					"step %d: from this, hw%d is allowed up "
-					"to %d", m->step, hw->index,
-					hw->ceiling);
-			lwsl_notice("%s: hw%d (%s): allowing up to %d (was "
-				    "%d)\n", __func__, hw->index, hw->name,
+					"step %d: from this, %s is "
+					"allowed up to %d", m->step, hw->name, hw->ceiling);
+			lwsl_notice("%s: %s: allowing up to %d (was "
+				    "%d)\n", __func__, hw->name,
 				    hw->ceiling, was);
 		}
 
@@ -1958,11 +1959,12 @@ sais_plan_hw_hurt(struct vhd *vhd, sai_plat_t *sp, const char *task_uuid,
 	lws_strncpy(hw->hurt, what, sizeof(hw->hurt));
 	sais_plan_curve_recalc(hw);
 
-	lwsl_warn("%s: hw%d (%s): %s at load %d, allowing up to %d from "
-		  "now\n", __func__, hw->index, hw->name, what, load,
+	lwsl_warn("%s: %s: %s at load %d, allowing up to %d from "
+		  "now\n", __func__, hw->name, what, load,
 		  hw->ceiling);
-	sais_task_logf(vhd, task_uuid, "planner: hw%d %s at load %d: allowing "
-		       "up to %d from now", hw->index, what, load, hw->ceiling);
+	sais_task_logf(vhd, task_uuid, "planner: %s %s at load %d: "
+		       "allowing up to %d from now", hw->name, what,
+		       load, hw->ceiling);
 	sais_list_builders(vhd);
 }
 
@@ -2070,10 +2072,11 @@ sais_planner_task_timeout(struct vhd *vhd, sai_plat_t *sp,
 			     "needs", h6, h7);
 	}
 	sais_task_logf(vhd, task_uuid, "planner: step %d ran for %s before "
-		       "the builder timed it out, sharing hw%d with %d other "
-		       "steps' worth of load%s%s%s: starved by the load, the "
-		       "plan's fault and not this task's; it will run again",
-		       build_step + 1, h1, hw->index, company, h2, h3, h5);
+		       "the builder timed it out, sharing %s with %d "
+		       "other steps' worth of load%s%s%s: starved by the load, "
+		       "the plan's fault and not this task's; it will run again",
+		       build_step + 1, h1, hw->name, company, h2, h3,
+		       h5);
 	sais_plan_hw_hurt(vhd, sp, task_uuid, "timed steps out");
 
 	return 1;

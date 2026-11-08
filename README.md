@@ -584,10 +584,10 @@ in both confs, at the top level next to `"host"`:
 A VM with its own reserved cores and memory is its own hardware, and needs
 nothing.
 
-sai-web shows each platform with the index sai-server gave its hardware, eg,
-`hw3`: platforms showing the same index are on the same machine as far as the
-server is concerned.  The index is just the order the server first saw each
-machine since it started.  The planner decides how much to run on each
+sai-web shows each platform with the name of its hardware: platforms showing
+the same name are on the same machine as far as the server is concerned, and
+the planner's lines in a task's log say which machine they're about by the
+same name.  The planner decides how much to run on each
 machine at once, across all its platforms, from what the machine gets done
 at each load, and the builder list shows each machine's load and how far the
 planner lets it go: see "How much to run at once" in

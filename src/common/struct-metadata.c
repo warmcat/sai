@@ -120,7 +120,6 @@ const lws_struct_map_t lsm_plat[] = {
 	LSM_JO_UNSIGNED	(sai_plat_t, idle_instances,	"idle_instances"),
 	LSM_JO_UNSIGNED	(sai_plat_t, idle_slice_secs,	"idle_slice_secs"),
 	LSM_CARRAY	(sai_plat_t, hardware,		"hardware"),
-	LSM_SIGNED	(sai_plat_t, hw_index,		"hw_index"),
 	LSM_SIGNED	(sai_plat_t, plan_state,	"plan_state"),
 	LSM_CARRAY	(sai_plat_t, plan_info,		"plan_info"),
 	LSM_UNSIGNED	(sai_plat_t, job_limit,		"job_limit"),

@@ -1441,6 +1441,11 @@ table.comp.adhoc {
 	border-radius: 3px;
 	background: #d8dce8;
 	color: #334;
+	/* a sai-virt VM's name is long: the title has all of it */
+	max-width: 9em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 /*

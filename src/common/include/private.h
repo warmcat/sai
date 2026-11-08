@@ -932,11 +932,9 @@ typedef struct sai_plat {
 	char				hardware[96];
 	/*
 	 * server side only: the group of platforms on that hardware, see
-	 * s-hardware.c, and its index, which is what the web shows so the
-	 * platforms that share a machine can be seen to
+	 * s-hardware.c
 	 */
 	struct sais_hardware		*hw;
-	int				hw_index;
 	/* what the planner is doing with its machine, see s-hardware.c */
 	int				plan_state;
 	char				plan_info[128];
@@ -1377,7 +1375,7 @@ extern const lws_struct_map_t
 	lsm_stay_state_update[2],
 	lsm_schema_stay_state_update[1],
 	lsm_build_metric[22],
-	lsm_plat[23], /* +1 for pcon, +1 for hardware, +3 planner, +1 job_limit, +1 step_timeout_secs */
+	lsm_plat[22], /* +1 for pcon, +1 for hardware, +2 planner, +1 job_limit, +1 step_timeout_secs */
 	lsm_builder_platform[1],
 	lsm_builder_registration[10],
 	lsm_schema_sq3_map_power_controller[1],

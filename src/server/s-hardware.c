@@ -24,9 +24,9 @@
  * hardware" in the README, and here they are grouped by it.
  *
  * A group is made the first time a platform names its hardware, and lives
- * until the server stops: its index is what the web shows next to each
- * platform, so the ones that share a machine can be seen to, and reusing an
- * index for a different machine while anyone is looking would mislead.
+ * until the server stops.  The machine is known by that name everywhere, in
+ * the logs and on the web next to each platform, so the ones that share a
+ * machine can be seen to.
  *
  * The group keeps the machine's load: the demand of every step in flight on
  * any of its platforms, where a step's demand is the -j it was given if it
@@ -80,19 +80,16 @@ sais_hardware_attach(struct vhd *vhd, sai_plat_t *sp)
 		hw->hurt_load	= -1;
 		hw->load_since	= lws_now_usecs();
 		lws_strncpy(hw->name, sp->hardware, sizeof(hw->name));
-		hw->index = (int)vhd->hardware_owner.count + 1;
 		lws_dll2_add_tail(&hw->list, &vhd->hardware_owner);
 
-		lwsl_notice("%s: hardware %d is %s\n", __func__, hw->index,
-			    hw->name);
+		lwsl_notice("%s: new hardware %s\n", __func__, hw->name);
 	}
 
 	if (sp->hw != hw)
-		lwsl_notice("%s: %s is on hardware %d (%s)\n", __func__,
-			    sp->name, hw->index, hw->name);
+		lwsl_notice("%s: %s is on hardware %s\n", __func__,
+			    sp->name, hw->name);
 
-	sp->hw		= hw;
-	sp->hw_index	= hw->index;
+	sp->hw = hw;
 
 	sais_hardware_touch(vhd, hw);
 }
@@ -280,7 +277,7 @@ sais_hardware_plat_gone(struct vhd *vhd, sai_plat_t *sp)
 	sais_hardware_kick(vhd, hw);
 }
 
-/* "hw3: load 6, 3.9 of 4.1 cores", for the web and the logs */
+/* "rv2: load 6, 3.9 of 4.1 cores", for the web and the logs */
 
 void
 sais_hardware_describe(const sai_plat_t *sp, char *info, size_t info_len)
@@ -294,7 +291,7 @@ sais_hardware_describe(const sai_plat_t *sp, char *info, size_t info_len)
 	}
 
 	if (!hw->curve_loaded) {
-		lws_snprintf(info, info_len, "hw%d: load %d", hw->index,
+		lws_snprintf(info, info_len, "%s: load %d", hw->name,
 			     hw->load);
 		return;
 	}
@@ -320,7 +317,7 @@ sais_hardware_describe(const sai_plat_t *sp, char *info, size_t info_len)
 	if (hw->hurt_load >= 0)
 		lws_snprintf(hurt, sizeof(hurt), " (%s)", hw->hurt);
 
-	lws_snprintf(info, info_len, "hw%d: load %d%s%s%s%s", hw->index,
+	lws_snprintf(info, info_len, "%s: load %d%s%s%s%s", hw->name,
 		     hw->load, idle, upto, cores, hurt);
 }
 
