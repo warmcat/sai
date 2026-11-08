@@ -537,7 +537,7 @@ sai_lsp_reap_cb(void *opaque, const lws_spawn_resource_us_t *res, siginfo_t *si,
 
 	n = lws_snprintf(s, sizeof(s),
 		 ">saib> Step %d: [ %s (%s U / %s S), Mem: %sB, Stg: %sB, "
-		 "-j%d, with up to %d other steps ]\n",
+		 "SAI_PARALLEL=%d, with up to %d other steps ]\n",
 		 ns->task->build_step + 1, h9, h5, h6, h7, h8,
 		 ns->task->parallel > 0 ? ns->task->parallel : 1, ns->cot_max);
 	saib_log_chunk_create(ns, s, (size_t)n, 3);

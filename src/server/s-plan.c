@@ -24,9 +24,9 @@
  * sai-web and in the task logs, and when each event should be finished.
  *
  * Each task is given the time it should take on its platform from what its
- * steps took there before (the same rows the planner chooses -j from), so
- * each open event has a known amount left to do on each platform.  An event
- * is finished when its slowest platform is, so that platform is its
+ * steps took there before (the same rows the planner chooses SAI_PARALLEL
+ * from), so each open event has a known amount left to do on each platform.  An
+ * event is finished when its slowest platform is, so that platform is its
  * bottleneck and the time left there is its critical path.
  *
  * The order on a platform is then:

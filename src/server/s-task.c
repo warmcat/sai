@@ -1243,7 +1243,7 @@ sais_create_and_offer_task_step(struct vhd *vhd, const char *task_uuid)
 					build_step ? build_step + 1 : 0, NULL);
 
 	/*
-	 * and from that, whether the step starts now, and at what -j
+	 * and from that, whether the step starts now, and at what SAI_PARALLEL
 	 */
 	sais_planner_plan_step(vhd, sp, temp_task, build_step, &plan);
 

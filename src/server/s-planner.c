@@ -19,81 +19,78 @@
  *  MA  02110-1301  USA
  *
  * The planner decides, each time a step could start on a machine, which of
- * three moves gets the most work done per unit of real time: wait for
- * something to finish, start the step counting 1 on the machine, or start
- * it with a stronger -j counting that much.  It scores the moves from two
+ * three moves gets the most work done per unit of real time: wait for something
+ * to finish, start the step counting 1 on the machine, or start it with a
+ * stronger SAI_PARALLEL counting that much.  It scores the moves from two
  * things the rows in the build_metrics db already say, and nothing else is
  * learned.
  *
- * The machine's capacity.  Cpu time can't exceed cores x wallclock, so a
- * row's cpu over its wallclock is cores the machine was seen delivering at
- * once, a floor under what it has; rows that ran alongside each other for
- * most of their lengths add up.  The most seen is the machine's capacity,
- * and it's found by modulating SAI_PARALLEL: a step that uses -j is given a
- * rung more than it has run with while each rung delivers more cores than
- * the one below did, until it doesn't.  Each row also says what the machine
- * was carrying while it ran, the demand of every step in flight on it, see
- * s-hardware.c, and the rows filed by that load are the machine's curve:
- * the most cores they show it keeping busy at once at the load, a floor
- * each time, and the cpu they burned against the reference work they got
- * done with it, a mean, since a machine that thrashes burns as much cpu as
- * ever and gets less done with it.  The cores busy over the cpu a unit of
- * work costs there is what the machine delivers at the load: at most its
- * capacity, and less where the load makes it thrash.  The machine
- * carries at most twice its capacity in demand, since its steps are never
- * all busy at once and a load past the core count gets more done, and less
- * than that where its rows show a load delivering less than a lower one
- * did, see sais_plan_curve_recalc().
+ * The machine's capacity.  Cpu time can't exceed cores x wallclock, so a row's
+ * cpu over its wallclock is cores the machine was seen delivering at once, a
+ * floor under what it has; rows that ran alongside each other for most of their
+ * lengths add up.  The most seen is the machine's capacity, and it's found by
+ * modulating SAI_PARALLEL: a step that uses SAI_PARALLEL is given a rung more
+ * than it has run with while each rung delivers more cores than the one below
+ * did, until it doesn't.  Each row also says what the machine was carrying
+ * while it ran, the demand of every step in flight on it, see s-hardware.c, and
+ * the rows filed by that load are the machine's curve: the most cores they show
+ * it keeping busy at once at the load, a floor each time, and the cpu they
+ * burned against the reference work they got done with it, a mean, since a
+ * machine that thrashes burns as much cpu as ever and gets less done with it.
+ * The cores busy over the cpu a unit of work costs there is what the machine
+ * delivers at the load: at most its capacity, and less where the load makes it
+ * thrash.  The machine carries at most twice its capacity in demand, since its
+ * steps are never all busy at once and a load past the core count gets more
+ * done, and less than that where its rows show a load delivering less than a
+ * lower one did, see sais_plan_curve_recalc().
  *
- * Shares.  A step in flight has a demand, the -j it was given if it uses -j
- * and 1 if it doesn't, and an appetite, the cores it can use: d x s(d) for
- * one that uses -j, where s(d) is how much of each unit of -j it turns into
- * work, and the cores it was seen using for one that doesn't.  What the
- * machine delivers at its load is shared in proportion to appetite, as the
- * kernel shares cores among runnable processes, since the appetite is what
- * a step keeps runnable, and no step gets more than its appetite: a git
- * step waiting on the network asks little and leaves the rest to the
- * compile beside it, which is how a load well past the core count fills
- * the gaps.  A step's work is
- * its reference cpu time, the least it has ever taken, so a run that burned
- * more cpu because the machine was thrashing isn't credited with more; its
- * work over its share is how long it will take.
+ * Shares.  A step in flight has a demand, the SAI_PARALLEL it was given if it
+ * uses SAI_PARALLEL and 1 if it doesn't, and an appetite, the cores it can use:
+ * d x s(d) for one that uses SAI_PARALLEL, where s(d) is how much of each unit
+ * of SAI_PARALLEL it turns into work, and the cores it was seen using for one
+ * that doesn't.  What the machine delivers at its load is shared in proportion
+ * to appetite, as the kernel shares cores among runnable processes, since the
+ * appetite is what a step keeps runnable, and no step gets more than its
+ * appetite: a git step waiting on the network asks little and leaves the rest
+ * to the compile beside it, which is how a load well past the core count fills
+ * the gaps.  A step's work is its reference cpu time, the least it has ever
+ * taken, so a run that burned more cpu because the machine was thrashing isn't
+ * credited with more; its work over its share is how long it will take.
  *
- * The step's own curve.  The same rows, by the step's -j, say how much of
- * each unit of -j the step turns into work: a compile near all of it until
- * its dependency chains run out, a test suite none of it.  A step seen using
- * more than one core scales with -j; one that was given -j2 or more and
- * didn't is fixed, counts 1 on the machine and runs -j1.
+ * The step's own curve.  The same rows, by the step's SAI_PARALLEL, say how
+ * much of each unit of SAI_PARALLEL the step turns into work: a compile near
+ * all of it until its dependency chains run out, a test suite none of it.  A
+ * step seen using more than one core scales with SAI_PARALLEL; one given 2 or
+ * more that didn't is fixed, counts 1 on the machine and runs with 1.
  *
- * The decision.  Each -j the step could start at is tried.  It may start
- * at all only where the machine gets as much done with it on as without,
- * within 2%: past that the load is over the knee and everything on the
- * machine pays for the one added, so the step waits for the load to fall.
- * Among the -j that may start, the one that gets everything on the machine
- * finished soonest wins, found by running things on from here: each step
- * has its share of what the machine delivers at the load, the first to
- * finish its work leaves, the load falls and the shares are dealt again,
- * and the sum of the finishing times is the -j's score, see
- * sais_plan_drain().  That sees what the shares now don't, that what's
- * running is about to leave, and a make started at -j1 beside four that
- * finish in five minutes would have the machine to itself for ten; and it
- * counts the slowing of a step that counts 1 as the seconds it costs,
- * where a rule that kept such a step at seven tenths of what it gets alone
- * once held a ten-minute make at -j1 to spare a one-minute cmake twenty
- * seconds.  Among -j within 2% of the best the smaller wins, except the
- * probe above, which may take a tie it reaches.  A start that wouldn't be
- * done in half the builder's limit isn't one of the ways, unless the step
- * couldn't manage that even alone, when it's held to the limit itself; one
- * that would overrun the limit alone fails wherever it runs and isn't held
- * at all.  Nor is a start that would leave a step already running unable
- * to finish in three quarters of its limit at the share it would have
- * left: what a step was given when it started is kept when others arrive,
- * and that guards a hard limit, so it's judged on the shares now and not
- * on the run on.  None of these holds a step back from a machine with no
- * real load, which can't fall.  A machine nothing has been measured on
- * carries a load of 4 until a row lands; one that ran out of memory or
- * timed steps out at a load isn't put there again, and a step timed out at
- * twice what the plan gave it, with company, was starved.
+ * The decision.  Each SAI_PARALLEL the step could start at is tried.  It may
+ * start at all only where the machine gets as much done with it on as without,
+ * within 2%: past that the load is over the knee and everything on the machine
+ * pays for the one added, so the step waits for the load to fall. Among the
+ * SAI_PARALLEL that may start, the one that gets everything on the machine
+ * finished soonest wins, found by running things on from here: each step has
+ * its share of what the machine delivers at the load, the first to finish its
+ * work leaves, the load falls and the shares are dealt again, and the sum of
+ * the finishing times is the SAI_PARALLEL's score, see sais_plan_drain().  That
+ * sees what the shares now don't, that what's running is about to leave, and a
+ * make started at SAI_PARALLEL=1 beside four that finish in five minutes would
+ * have the machine to itself for ten; and it counts the slowing of a step that
+ * counts 1 as the seconds it costs, where a rule that kept such a step at seven
+ * tenths of what it gets alone once held a ten-minute make at SAI_PARALLEL=1 to
+ * spare a one-minute cmake twenty seconds.  Among SAI_PARALLEL within 2% of the
+ * best the smaller wins, except the probe above, which may take a tie it
+ * reaches.  A start that wouldn't be done in half the builder's limit isn't one
+ * of the ways, unless the step couldn't manage that even alone, when it's held
+ * to the limit itself; one that would overrun the limit alone fails wherever it
+ * runs and isn't held at all.  Nor is a start that would leave a step already
+ * running unable to finish in three quarters of its limit at the share it would
+ * have left: what a step was given when it started is kept when others arrive,
+ * and that guards a hard limit, so it's judged on the shares now and not on the
+ * run on.  None of these holds a step back from a machine with no real load,
+ * which can't fall.  A machine nothing has been measured on carries a load of 4
+ * until a row lands; one that ran out of memory or timed steps out at a load
+ * isn't put there again, and a step timed out at twice what the plan gave it,
+ * with company, was starved.
  *
  * The task's log says what was decided for each step and why, in those
  * terms, see sais_planner_plan_step().
@@ -105,7 +102,7 @@
 
 #include "s-private.h"
 
-/* the demands the planner works in: the -j it offers, and the load buckets */
+/* the demands the planner works in: what it offers, and the load buckets */
 const int sais_plan_ladder[SAIS_PLAN_RUNGS] =
 			{ 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64 };
 
@@ -119,7 +116,7 @@ const int sais_plan_ladder[SAIS_PLAN_RUNGS] =
 #define SAIS_PLAN_SLOWS_PCT		75
 /* rows older than this don't shape a machine's curve when it's first read */
 #define SAIS_PLAN_CURVE_SECS		(14 * 24 * 3600)
-/* a step seen using this many cores (x1000) scales with -j */
+/* a step seen using this many cores (x1000) scales with SAI_PARALLEL */
 #define SAIS_PLAN_SCALES_X1000		1300
 /* a start within this much of waiting's work rate still starts */
 #define SAIS_PLAN_START_MARGIN_PCT	2
@@ -135,7 +132,7 @@ const int sais_plan_ladder[SAIS_PLAN_RUNGS] =
 #define SAIS_PLAN_DEADLINE_PCT		50
 /* and a step already running is kept able to finish in this much of its */
 #define SAIS_PLAN_PROTECT_PCT		75
-/* a bigger -j must have everything finished this much sooner to be worth it */
+/* a bigger SAI_PARALLEL must have all done this much sooner to be worth it */
 #define SAIS_PLAN_GAIN_PCT		2
 /* a step timed out after this many times what the plan gave it was starved */
 #define SAIS_PLAN_OVERRUN_X		2
@@ -151,8 +148,8 @@ const int sais_plan_ladder[SAIS_PLAN_RUNGS] =
 #define SAIS_PLAN_SHARERS		64
 
 enum {
-	SAIS_PLAN_KIND_UNKNOWN,		/* never run with -j2 or more */
-	SAIS_PLAN_KIND_SCALES,		/* uses -j */
+	SAIS_PLAN_KIND_UNKNOWN,		/* never run with SAI_PARALLEL=2 or more */
+	SAIS_PLAN_KIND_SCALES,		/* scales with SAI_PARALLEL */
 	SAIS_PLAN_KIND_FIXED,		/* doesn't */
 };
 
@@ -160,12 +157,12 @@ enum {
 struct sais_plan_step {
 	uint64_t	ref_cpu;		/* its work: the least cpu it took */
 	uint64_t	ref_wall;		/* the least it took, fairly loaded */
-	uint64_t	mem[SAIS_PLAN_RUNGS];	/* peak rss seen at each -j */
+	uint64_t	mem[SAIS_PLAN_RUNGS];	/* peak rss seen at each SAI_PARALLEL */
 	uint64_t	eff_sum[SAIS_PLAN_RUNGS];
 	int		n[SAIS_PLAN_RUNGS];
 	int		cores_x1000;		/* the most cores it was seen using */
-	int		max_parallel;		/* the most -j it was given, fairly loaded */
-	int		max_run;		/* the most -j it was given, at any load */
+	int		max_parallel;		/* the most it was given, fairly loaded */
+	int		max_run;		/* the most it was given, at any load */
 	int		rows;
 	int		kind;
 };
@@ -828,13 +825,13 @@ sais_plan_sharers(struct vhd *vhd, const sais_hardware_t *hw,
 
 /*
  * What each gets of what the machine delivers at the load: in proportion to
- * appetite, as the kernel shares cores among runnable processes, since a
- * step's appetite is what it keeps runnable, a -j16 compile that turns a
- * third of each job into work three or four of them on average, not 16;
- * and none gets more than it can use.  Weighted so, either the machine
- * covers every appetite or every step gets the same fraction of its own,
- * so the loop below settles in a pass; it's kept as a water-fill so a
- * weight other than the appetite could be tried without rewriting it.
+ * appetite, as the kernel shares cores among runnable processes, since a step's
+ * appetite is what it keeps runnable, a SAI_PARALLEL=16 compile that turns a
+ * third of each job into work three or four of them on average, not 16; and
+ * none gets more than it can use.  Weighted so, either the machine covers every
+ * appetite or every step gets the same fraction of its own, so the loop below
+ * settles in a pass; it's kept as a water-fill so a weight other than the
+ * appetite could be tried without rewriting it.
  */
 
 static void
@@ -961,21 +958,21 @@ sais_plan_starves(struct sais_plan_sharer *s, int n, lws_usec_t now,
  * the finishing times, us from now, of the steps whose work is known, and
  * in *cand_done the candidate's, 0 if it has none.
  *
- * The sum of finishing times is the measure of the schedule: the -j that
- * makes it least has everything on the machine done soonest on average,
- * which is to take a bigger share while that finishes this sooner than it
- * puts off the rest, and a smaller one where the rest have less left than
- * this has.  What it sees that the shares now don't is the drain: a make
- * started at -j1 beside four that finish in five minutes has the machine
- * to itself for the next ten, and the sum says to take the -j that uses
- * it, since the four lose seconds to that and the make gains minutes.  A
- * step that counts 1 and is slowed by what starts beside it is in the sum
- * as the seconds that costs it, no more and no less.
+ * The sum of finishing times is the measure of the schedule: the SAI_PARALLEL
+ * that makes it least has everything on the machine done soonest on average,
+ * which is to take a bigger share while that finishes this sooner than it puts
+ * off the rest, and a smaller one where the rest have less left than this has.
+ * What it sees that the shares now don't is the drain: a make started at
+ * SAI_PARALLEL=1 beside four that finish in five minutes has the machine to
+ * itself for the next ten, and the sum says to take the SAI_PARALLEL that uses
+ * it, since the four lose seconds to that and the make gains minutes.  A step
+ * that counts 1 and is slowed by what starts beside it is in the sum as the
+ * seconds that costs it, no more and no less.
  *
  * Works on a copy, since the shares are dealt again as steps leave and the
  * caller wants them as they are now.  Each round removes a step or ends,
  * and the shares are a pass over the steps, so this is at most the square
- * of the steps on the machine, 64 at the outside, per -j tried.
+ * of the steps on the machine, 64 at the outside, per SAI_PARALLEL tried.
  */
 
 static lws_usec_t
@@ -1062,15 +1059,15 @@ sais_plan_drain(const sais_hardware_t *hw, const struct sais_plan_sharer *s,
  */
 
 /*
- * What the step is like is judged from its rows taken while it had a fair
- * share of its machine: a -j2 run that got a third of a core on a machine
- * at load 12 says nothing about the step.  A row is fair when the machine
- * was at or under sane_x100 (-1 for no machine to judge by), or, whatever
- * the load, when the step got at least half the most cores it has ever
- * shown there: a load of io-bound steps is no contention, and the row says
- * so itself.  Rows from before loads were recorded count as fair.  Its work
- * and its memory come from every row, the least cpu and the most memory are
- * safe whatever the company.
+ * What the step is like is judged from its rows taken while it had a fair share
+ * of its machine: a SAI_PARALLEL=2 run that got a third of a core on a machine
+ * at load 12 says nothing about the step.  A row is fair when the machine was
+ * at or under sane_x100 (-1 for no machine to judge by), or, whatever the load,
+ * when the step got at least half the most cores it has ever shown there: a
+ * load of io-bound steps is no contention, and the row says so itself.  Rows
+ * from before loads were recorded count as fair.  Its work and its memory come
+ * from every row, the least cpu and the most memory are safe whatever the
+ * company.
  */
 
 static void
@@ -1145,7 +1142,7 @@ sais_plan_step_load(struct vhd *vhd, const char *key, const char *sh,
 			newest_par = rows[n].when;
 	}
 
-	/* and at each -j, how much of each unit of it became work */
+	/* and at each SAI_PARALLEL, how much of each unit of it became work */
 
 	for (n = 0; n < st->rows; n++) {
 		int r = sais_plan_rung_index(rows[n].par);
@@ -1177,11 +1174,11 @@ sais_plan_step_load(struct vhd *vhd, const char *key, const char *sh,
 		st->kind = SAIS_PLAN_KIND_UNKNOWN;
 
 	/*
-	 * A step found not to use -j is only ever given -j1 again, so nothing
-	 * could change the verdict: the step may have learned to use it since,
-	 * or the run that decided it may have been unlucky.  When the newest
-	 * run at -j2 or more is older than the curve, it's given -j2 once more
-	 * to see.
+	 * A step found not to use SAI_PARALLEL is only ever given
+	 * SAI_PARALLEL=1 again, so nothing could change the verdict: the step
+	 * may have learned to use it since, or the run that decided it may have
+	 * been unlucky.  When the newest run at SAI_PARALLEL=2 or more is older
+	 * than the curve, it's given SAI_PARALLEL=2 once more to see.
 	 */
 	if (st->kind == SAIS_PLAN_KIND_FIXED &&
 	    newest_par + SAIS_PLAN_CURVE_SECS < (uint64_t)lws_now_secs())
@@ -1189,10 +1186,10 @@ sais_plan_step_load(struct vhd *vhd, const char *key, const char *sh,
 }
 
 /*
- * How much of each unit of -j the step turns into work at rung r, relative
- * to the best it manages at any -j (x1000, at most 1000).  A rung it hasn't
- * run at is assumed as good as the nearest below it that it has, or perfect
- * when it has no rows.
+ * How much of each unit of SAI_PARALLEL the step turns into work at rung r,
+ * relative to the best it manages at any SAI_PARALLEL (x1000, at most 1000).  A
+ * rung it hasn't run at is assumed as good as the nearest below it that it has,
+ * or perfect when it has no rows.
  */
 
 static int
@@ -1221,10 +1218,10 @@ sais_plan_step_scaling(const struct sais_plan_step *st, int r)
 }
 
 /*
- * Did the step's biggest -j deliver more cores than the rung below it did?
- * If so, SAI_PARALLEL hasn't stopped paying, and the rung above is worth a
- * try when nothing running has a finish to lose by it.  Rung r is the one
- * the step has run at most; a rung with no fair rows can't say.
+ * Did the step's biggest SAI_PARALLEL deliver more cores than the rung below it
+ * did? If so, SAI_PARALLEL hasn't stopped paying, and the rung above is worth a
+ * try when nothing running has a finish to lose by it.  Rung r is the one the
+ * step has run at most; a rung with no fair rows can't say.
  */
 
 static int
@@ -1251,7 +1248,7 @@ sais_plan_step_gains(const struct sais_plan_step *st, int r)
 	return at * 100 >= below * (100 + SAIS_PLAN_PROBE_GAIN_PCT);
 }
 
-/* the rung of the biggest -j on the ladder not above parallel, at least 0 */
+/* the rung of the biggest ladder value not above parallel, at least 0 */
 
 static int
 sais_plan_rung_at_most(int parallel)
@@ -1265,7 +1262,7 @@ sais_plan_rung_at_most(int parallel)
 	return r;
 }
 
-/* the memory to tell the builder the step wants at -j of rung r */
+/* the memory to tell the builder the step wants at SAI_PARALLEL of rung r */
 
 static uint64_t
 sais_plan_step_mem(const struct sais_plan_step *st, int r)
@@ -1275,7 +1272,7 @@ sais_plan_step_mem(const struct sais_plan_step *st, int r)
 	if (st->mem[r])
 		return st->mem[r];
 
-	/* going up from the nearest -j we know, a compile's jobs each want theirs */
+	/* going up from the nearest known, a compile's jobs each want theirs */
 	for (n = r - 1; n >= 0; n--)
 		if (st->mem[n])
 			return (st->mem[n] * (uint64_t)sais_plan_ladder[r]) /
@@ -1326,9 +1323,9 @@ sais_plan_kind_name(int kind)
 {
 	switch (kind) {
 	case SAIS_PLAN_KIND_SCALES:
-		return "uses -j";
+		return "scales with it";
 	case SAIS_PLAN_KIND_FIXED:
-		return "doesn't use -j";
+		return "doesn't use it";
 	default:
 		return "first run";
 	}
@@ -1381,8 +1378,8 @@ sais_plan_mem_floor(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 /*
  * Decide whether the step starts now and with what SAI_PARALLEL, set them in
  * the task being offered along with the memory estimate that goes with the
- * -j, and say in plan what the step counts as on its machine, what it can
- * use, what it has to do and how long that should take.  build_step is
+ * SAI_PARALLEL, and say in plan what the step counts as on its machine, what it
+ * can use, what it has to do and how long that should take.  build_step is
  * 0-based, as in the task.
  */
 
@@ -1457,7 +1454,7 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 		return;
 	}
 
-	/* a step that doesn't use -j is given 1 and counts 1 */
+	/* a step that doesn't use SAI_PARALLEL is given 1 and counts 1 */
 
 	if (st.kind == SAIS_PLAN_KIND_FIXED) {
 		task->parallel	= 1;
@@ -1467,8 +1464,8 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 
 	if (!hw) {
 		/*
-		 * No machine to weigh it against: the -j its own rows say is
-		 * best, else the default
+		 * No machine to weigh it against: the SAI_PARALLEL its own rows
+		 * say is best, else the default
 		 */
 		if (st.kind == SAIS_PLAN_KIND_SCALES) {
 			int r = sais_plan_rung_index(SAIS_PLAN_DEFAULT_PARALLEL);
@@ -1516,14 +1513,14 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 		wait_rate += s[i].share;
 
 	/*
-	 * The -j it could run at.  A step that doesn't use -j runs 1.  One
-	 * never run with -j2 or more runs the biggest rung within what the
-	 * machine was seen delivering, or 2 when nothing has been, to find
-	 * out.  One that uses -j runs any rung up to the most it has run
-	 * with, and the rung above that when its biggest -j delivered more
-	 * cores than the rung below did: SAI_PARALLEL is raised a rung at a
-	 * time while raising it pays, which is how the machine's capacity is
-	 * found without being told.
+	 * The SAI_PARALLEL it could run at.  A step that doesn't use
+	 * SAI_PARALLEL runs 1.  One never run with SAI_PARALLEL=2 or more runs
+	 * the biggest rung within what the machine was seen delivering, or 2
+	 * when nothing has been, to find out.  One that uses SAI_PARALLEL runs
+	 * any rung up to the most it has run with, and the rung above that when
+	 * its biggest SAI_PARALLEL delivered more cores than the rung below
+	 * did: SAI_PARALLEL is raised a rung at a time while raising it pays,
+	 * which is how the machine's capacity is found without being told.
 	 */
 	if (st.kind == SAIS_PLAN_KIND_UNKNOWN) {
 		lo = sais_plan_rung_index(SAIS_PLAN_DEFAULT_PARALLEL);
@@ -1541,8 +1538,8 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 
 	/*
 	 * How long it should be given: a step that would be done in half the
-	 * builder's limit may start.  One that couldn't manage that even
-	 * alone, at the best -j it could run, can't be held to it, only to
+	 * builder's limit may start.  One that couldn't manage that even alone,
+	 * at the best SAI_PARALLEL it could run, can't be held to it, only to
 	 * the limit itself; and one that would overrun the limit alone fails
 	 * wherever it runs, so it isn't held at all.
 	 */
@@ -1621,10 +1618,10 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 
 		/*
 		 * How long its work would take at that, against what it's
-		 * given.  More -j gets a bigger share, so a rung above may
-		 * pass where this one doesn't.  A first run here, whose work
-		 * isn't known, isn't started on a sliver: it would only time
-		 * out.
+		 * given.  More parallelism gets a bigger share, so a rung
+		 * above may pass where this one doesn't.  A first run here,
+		 * whose work isn't known, isn't started on a sliver: it would
+		 * only time out.
 		 */
 		if (st.ref_cpu) {
 			if (bound && wall > bound) {
@@ -1679,13 +1676,13 @@ scored:
 		/*
 		 * Everything finished soonest wins, when this step's work is
 		 * known; else the most done now, which is all there is to go
-		 * on.  Within SAIS_PLAN_GAIN_PCT the smaller -j wins, nothing
-		 * is spent on no gain, except the probe above, which got here
-		 * past the test that nothing running loses its finish to it:
-		 * that is all that is asked of it, since on a machine that
-		 * runs several tasks at once something running always has
+		 * on.  Within SAIS_PLAN_GAIN_PCT the smaller SAI_PARALLEL wins,
+		 * nothing is spent on no gain, except the probe above, which
+		 * got here past the test that nothing running loses its finish
+		 * to it: that is all that is asked of it, since on a machine
+		 * that runs several tasks at once something running always has
 		 * known work, and asking more would mean no step there could
-		 * ever climb past the -j it has run with.
+		 * ever climb past the SAI_PARALLEL it has run with.
 		 */
 		if (st.ref_cpu) {
 			better = best_r < 0 || sum * 100 <
@@ -1722,8 +1719,9 @@ scored:
 				sais_task_logf(vhd, task->uuid,
 					"planner: step %d: waits for %s: "
 					"load %d is getting %s cores of work "
-					"from %s busy, starting this at -j%d "
-					"would make it %s", build_step + 1,
+					"from %s busy, starting this at "
+					"SAI_PARALLEL=%d would make it %s",
+					build_step + 1,
 					hw->name, load,
 					sais_plan_fmt_cores(d1, sizeof(d1),
 							    wait_rate), c,
@@ -1742,9 +1740,10 @@ scored:
 					     humanize_schema_us);
 				sais_task_logf(vhd, task->uuid,
 					"planner: step %d: waits for %s: "
-					"starting this at -j%d would leave a "
-					"step that has run for %s finishing "
-					"at %s of the %s its builder allows",
+					"starting this at SAI_PARALLEL=%d would "
+					"leave a step that has run for %s "
+					"finishing at %s of the %s its builder "
+					"allows",
 					build_step + 1, hw->name,
 					sais_plan_ladder[victim_r], d1, d2,
 					d3);
@@ -1756,8 +1755,8 @@ scored:
 				sais_task_logf(vhd, task->uuid,
 					"planner: step %d: waits for %s: "
 					"at load %d it would get %s cores of "
-					"work at -j%d and take %s, the builder "
-					"stops it at %s", build_step + 1,
+					"work at SAI_PARALLEL=%d and take %s, "
+					"the builder stops it at %s", build_step + 1,
 					hw->name, load,
 					sais_plan_fmt_cores(d1, sizeof(d1),
 							    slow_share),
@@ -1766,8 +1765,9 @@ scored:
 				sais_task_logf(vhd, task->uuid,
 					"planner: step %d: waits for %s: "
 					"at load %d it would get %s cores of "
-					"work at -j%d, too little for a first "
-					"run here to be sure of finishing",
+					"work at SAI_PARALLEL=%d, too little for "
+					"a first run here to be sure of finishing",
+
 					build_step + 1, hw->name,
 					load,
 					sais_plan_fmt_cores(d1, sizeof(d1),
@@ -1824,12 +1824,12 @@ scored:
 	sais_plan_fmt_cores(c, sizeof(c),
 			    sais_plan_deliver(hw->basis, load + plan->demand));
 
-	/* when a bigger -j than the least that could start was taken, why */
+	/* when more than the least that could start was taken, why */
 	low[0] = '\0';
 	if (low_r >= 0 && low_r != best_r && low_wall) {
 		lws_humanize(d2, sizeof(d2), (uint64_t)low_wall,
 			     humanize_schema_us);
-		lws_snprintf(low, sizeof(low), "; -j%d would take %s",
+		lws_snprintf(low, sizeof(low), "; SAI_PARALLEL=%d would take %s",
 			     sais_plan_ladder[low_r], d2);
 	}
 
@@ -1847,13 +1847,15 @@ scored:
 	hw->start_demand	= plan->demand;
 	hw->start_load		= load;
 
-	sais_task_logf(vhd, task->uuid, "planner: step %d: -j%d (%s), %s "
-		       "load %d -> %d, gets %s of %s cores of work%s%s%s%s",
+	sais_task_logf(vhd, task->uuid, "planner: step %d: SAI_PARALLEL=%d "
+		       "(%s), %s load %d -> %d, gets %s of %s cores of "
+		       "work%s%s%s%s",
+
 		       build_step + 1, task->parallel,
 		       sais_plan_kind_name(st.kind), hw->name, load,
 		       load + plan->demand,
 		       sais_plan_fmt_cores(d1, sizeof(d1), best_share), c, d3,
-		       best_r == probe_r ? " to see if more -j pays" : "", low,
+		       best_r == probe_r ? " to see if more pays" : "", low,
 		       hw->basis->n[sais_plan_bucket((load + plan->demand) * 100)] ?
 				"" : ", a load not measured yet");
 }
@@ -1913,15 +1915,15 @@ sais_planner_room(struct vhd *vhd, sai_plat_t *sp, int for_idle)
  * reference, the least cpu it was ever done in here.
  *
  * The efficiency is the machine's, not the step's.  For a step known to use
- * -j it's the step's work over its wallclock over its demand: what it got
- * of what it asked for, which is the machine's doing.  For a step known not
- * to, it's how fast it ran against the fastest it has run, since it never
- * asked for more than a core.  A step whose kind its earlier rows can't
- * show, its first run above all, says nothing: this run alone can't tell a
- * step that doesn't want its -j from a machine that couldn't give it, and
- * crediting the latter as efficient is how a 2-core machine would be
- * climbed to -j64.  A git step or an idle slice says nothing either, nor a
- * row that isn't for the step we have in flight.
+ * SAI_PARALLEL it's the step's work over its wallclock over its demand: what it
+ * got of what it asked for, which is the machine's doing.  For a step known not
+ * to, it's how fast it ran against the fastest it has run, since it never asked
+ * for more than a core.  A step whose kind its earlier rows can't show, its
+ * first run above all, says nothing: this run alone can't tell a step that
+ * doesn't want its SAI_PARALLEL from a machine that couldn't give it, and
+ * crediting the latter as efficient is how a 2-core machine would be climbed to
+ * SAI_PARALLEL=64.  A git step or an idle slice says nothing either, nor a row
+ * that isn't for the step we have in flight.
  */
 
 void
@@ -1952,12 +1954,12 @@ sais_planner_row_annotate(struct vhd *vhd, sai_build_metric_t *m)
 		return;
 
 	/*
-	 * What the step's earlier rows say it is: the least cpu it was done
-	 * in, which is its reference and goes with the row to the machine's
-	 * curve, and the most cores it was seen using, from any row, since a
-	 * contended run can only show fewer.  Earlier rows only: this run
-	 * alone can't tell a step that doesn't want its -j from a machine
-	 * that couldn't give it.
+	 * What the step's earlier rows say it is: the least cpu it was done in,
+	 * which is its reference and goes with the row to the machine's curve,
+	 * and the most cores it was seen using, from any row, since a contended
+	 * run can only show fewer.  Earlier rows only: this run alone can't
+	 * tell a step that doesn't want its SAI_PARALLEL from a machine that
+	 * couldn't give it.
 	 */
 
 	cores_x1000 = 0;
@@ -1985,10 +1987,10 @@ sais_planner_row_annotate(struct vhd *vhd, sai_build_metric_t *m)
 	m->ref_cpu = ref;
 
 	/*
-	 * Only a step that uses -j, given -j2 or more, says how the machine
-	 * was shared: what it got of its demand is the machine's doing.  One
-	 * that doesn't says how fast it ran, which is its own affair, and a
-	 * step's first run can't tell the two apart.
+	 * Only a step that uses SAI_PARALLEL, given SAI_PARALLEL=2 or more,
+	 * says how the machine was shared: what it got of its demand is the
+	 * machine's doing.  One that doesn't says how fast it ran, which is its
+	 * own affair, and a step's first run can't tell the two apart.
 	 */
 	if (m->load_x100 < 0 || cores_x1000 < SAIS_PLAN_SCALES_X1000 ||
 	    m->demand < 2)

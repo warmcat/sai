@@ -35,14 +35,14 @@
  * a basis, found from the name sai-virt gives them, see
  * sais_hardware_basis_name().
  *
- * The group keeps the machine's load: the demand of every step in flight on
- * any of its platforms, where a step's demand is the -j it was given if it
- * scales with it and 1 if it doesn't, see s-planner.c.  Alongside the load
- * runs its integral, demand x microseconds since the server started, so when
- * a step's row lands the mean load the machine carried while it ran is the
+ * The group keeps the machine's load: the demand of every step in flight on any
+ * of its platforms, where a step's demand is the SAI_PARALLEL it was given if
+ * it scales with it and 1 if it doesn't, see s-planner.c.  Alongside the load
+ * runs its integral, demand x microseconds since the server started, so when a
+ * step's row lands the mean load the machine carried while it ran is the
  * integral's rise over the step's run divided by the run.  That mean is what
- * the row is filed under, and the curve the planner reads is what the rows
- * say the machine delivered at each load.
+ * the row is filed under, and the curve the planner reads is what the rows say
+ * the machine delivered at each load.
  */
 
 #include <libwebsockets.h>
