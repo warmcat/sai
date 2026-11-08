@@ -96,32 +96,38 @@ is the `-j` it was given if it uses `-j`, else 1.  For a step known to use
 of a core, its work over its wallclock over its demand; a step that doesn't
 use `-j` says how fast it ran, which is its own affair, and a step's first
 run can't tell the two apart, so neither says anything about the machine.
-That is the row's own account of itself, and it's kept with the row.  What
-the machine's curve is drawn from is the rows together: a row's reference
-work over its wallclock is the cores of work the machine got done for it,
-and with the rows that ran alongside it, added up as for the capacity, it's
-the cores of work the machine got done at once at the load the row ran at.
-That and not the cpu burned, because a thrashing machine burns as much cpu
-as ever and gets less done with it; the capacity is right to count the cpu,
-the curve isn't.  No one step's share says much, a `-j16` step that only
-turns a third of its jobs into work shows a third of the machine on its
-own, but the sum of what was running does.  Filed by load, rounded to the
-nearest of 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48 and 64, each load keeps the
-most work the machine was seen getting done at once there, since each sum
-is a floor, the rows beside it that hadn't landed yet aren't in it, and the
-most of the floors is nearest the truth; that over the load is what each
-unit gets there, and load x that is what the machine delivers at the load:
-at most its capacity, and less where the rows show the load made it
-thrash.  Contention only costs, so each unit does at least as well at a
-load as at any higher load that has rows, and that is what a load is
-credited with: a load below the core count can only be filled by steps
-that wanted that little, so on its own it says what they wanted, not what
-the machine has, lone cmakes putting an 8-core machine's load 1 at half a
-core when its compiles at load 8 show each unit getting three quarters.  A
-load with no rows at or above it is assumed as good as the nearest load
-below it that has some, and a load seen few times a little better than it
-was: a tenth better once, less with more.  Rows older than 14 days don't
-shape the curve when the server starts.
+That is the row's own account of itself, and it's kept with the row.  What the machine's curve is drawn from is the rows together, filed by the
+load each ran at, rounded to the nearest of 1, 2, 3, 4, 6, 8, 12, 16, 24,
+32, 48 and 64, and two things are kept at each load, which are different
+kinds of measure.  The first is the cores the machine was seen keeping busy
+at once there, the row's cpu over its wallclock with its company's added
+up as for the capacity.  Each such sum is a floor, since the rows beside it
+that hadn't landed yet aren't in it, so the most of the floors is nearest
+the truth, and that over the load is what each unit keeps busy there.  No
+one step's share says much, a `-j16` step that only turns a third of its
+jobs into work shows a third of the machine on its own, but the sum of what
+was running does.  The second is what a unit of work costs the machine at
+that load: the row's cpu against its reference work.  A machine that
+thrashes burns as much cpu as ever and gets less done with it, and only the
+reference says so.  That is a ratio that holds for the one run, and the
+most of them would be the least-thrashed moment the machine ever had at the
+load, not what it does there, so the mean is kept, weighted by work: all
+the cpu the rows at the load burned over all the reference work they got
+done.  Load x what each unit keeps busy, at most the capacity, over what a
+unit of work costs, is what the machine delivers at the load, in cores of
+work: a machine that thrashes at a load is as busy as ever there and
+delivers less, and that is what makes a higher load a worse one.
+Contention only costs, so each unit keeps at least as much busy at a load
+as at any higher load that has rows, and a unit of work comes no dearer,
+and that is what a load is credited with: a load below the core count can
+only be filled by steps that wanted that little, so on its own it says
+what they wanted, not what the machine has, lone cmakes putting an 8-core
+machine's load 1 at half a core when its compiles at load 8 show each unit
+keeping three quarters busy.  A load with no rows at or above it is
+assumed as good as the nearest load below it that has some, and a load
+seen few times a little better than it was: a tenth better once, less with
+more.  Rows older than 14 days don't shape the curve when the server
+starts.
 
 **One machine over again.**  The VMs `sai-virt` spawns from one basis image
 are the same machine each time, the same cores and memory, under slot names
@@ -229,23 +235,26 @@ start needs a whole core nothing wants, so idle can't push out idle.
 The task's log says what was decided for each step, in those terms:
 
 ```
-planner: step 3: -j4 (uses -j), rv2 load 2 -> 6, gets 3.8 of 7.9 cores, 1:12min
-planner: step 4: -j1 (doesn't use -j), rv2 load 6 -> 7, gets 0.9 of 7.9 cores, 41.2s
-planner: step 4: -j6 (uses -j), rv2 load 0 -> 6, gets 5.1 of 5.1 cores, 58.0s to see if more -j pays
-planner: step 3: waits for rv2: at load 23 it would get 0.3 of 7.9 cores at -j1 and take 35:22min, the builder stops it at 30:00min
+planner: step 3: -j4 (uses -j), rv2 load 2 -> 6, gets 3.8 of 6.1 cores of work, 1:12min
+planner: step 4: -j1 (doesn't use -j), rv2 load 6 -> 7, gets 0.9 of 6.0 cores of work, 41.2s
+planner: step 4: -j6 (uses -j), rv2 load 0 -> 6, gets 5.1 of 5.1 cores of work, 58.0s to see if more -j pays
+planner: step 3: waits for rv2: at load 23 it would get 0.3 cores of work at -j1 and take 35:22min, the builder stops it at 30:00min
 planner: step 3: waits for rv2: starting this at -j4 would leave a step that has run for 9:10min finishing at 26:40min of the 30:00min its builder allows
-planner: step 3: waits for rv2: load 6 is getting 7.6 of 7.9 cores, starting this at -j2 would make it 7.1
+planner: step 3: waits for rv2: load 6 is getting 5.8 cores of work from 7.9 busy, starting this at -j2 would make it 5.5
 planner: step 3: waits for rv2: at load 14 it would get 0.3 cores against 0.9 alone, and can't use -j to make that up
 planner: step 4: waits for rv2: starting this at -j8 would leave a step that counts 1 with 0.4 cores against 0.9 alone
-planner: step 5: from this, rv2 is seen delivering 8.3 cores
+planner: step 5: from this, rv2 is seen keeping 8.3 cores busy
 planner: step 5: from this, rv2 is allowed up to 17
-planner: step 4: from this, rv2 is seen delivering 5.1 cores at load 24, against 8.2 at load 12: allowing up to 16 from now
+planner: step 4: from this, rv2 is seen getting 5.1 cores of work done at load 24, against 8.2 at load 12: allowing up to 16 from now
 ```
 
 The builder list in sai-web says against each platform what its machine is
-carrying and delivering, eg, `rv2: load 6 of up to 17, 7.6 of 7.9 cores`,
-and when a step on the machine is waiting for the load to drop, the
+carrying and delivering, eg, `rv2: load 6 of up to 17, 5.8 cores of work
+from 7.9 busy`, the cores of work being what the steps on it get done
+between them with the cores it keeps busy, and the gap what the load costs
+it; and when a step on the machine is waiting for the load to drop, the
 platforms on it say so.
+
 
 The memory estimate the builder admits a step on is what the step took at
 the chosen `-j` when that's known, else what it took at the nearest lower

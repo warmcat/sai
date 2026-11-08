@@ -33,12 +33,13 @@
  * rung more than it has run with while each rung delivers more cores than
  * the one below did, until it doesn't.  Each row also says what the machine
  * was carrying while it ran, the demand of every step in flight on it, see
- * s-hardware.c; and the rows' reference work over their wallclocks, added
- * up the same way for those that ran together, is the work the machine got
- * done at once at that load, cpu burned being no measure of a machine that
- * thrashes.  Filed by load, the most seen at each says what the machine
- * delivers there: at most its capacity, and less where the load makes it
- * thrash.  The machine
+ * s-hardware.c, and the rows filed by that load are the machine's curve:
+ * the most cores they show it keeping busy at once at the load, a floor
+ * each time, and the cpu they burned against the reference work they got
+ * done with it, a mean, since a machine that thrashes burns as much cpu as
+ * ever and gets less done with it.  The cores busy over the cpu a unit of
+ * work costs there is what the machine delivers at the load: at most its
+ * capacity, and less where the load makes it thrash.  The machine
  * carries at most twice its capacity in demand, since its steps are never
  * all busy at once and a load past the core count gets more done, and less
  * than that where its rows show a load delivering less than a lower one
@@ -226,24 +227,25 @@ sais_plan_fmt_cores(char *buf, size_t len, int x1000)
  */
 
 static void
-sais_plan_curve_add(sais_basis_t *basis, int load_x100, int useful);
+sais_plan_curve_add(sais_basis_t *basis, int load_x100, int busy,
+		    uint64_t cpu, uint64_t ref);
 
 /*
  * A row landed, or is being read back from the db: its cpu over its
- * wallclock is cores the machine delivered to it at once, since cpu time
+ * wallclock is cores the machine kept busy for it at once, since cpu time
  * can't exceed cores x wallclock.  With the rows that ran alongside it for
- * most of both their lengths, it's cores the machine delivered at once to
+ * most of both their lengths, it's cores the machine kept busy at once for
  * all of them; averages summed over a lesser overlap could come to more
  * than the machine has, and everything rests on this number.  The most seen
  * is the machine's capacity.  Returns 1 if that rose.
  *
- * The same rows' reference work over their wallclocks, summed the same way,
- * is the cores of work the machine got done at once at the load the row
- * ran at, and that is filed by load for its curve: a machine that's
- * thrashing burns as much cpu as ever, the rows above show it as busy as
- * it is, but it gets less done with it, and only the reference work says
- * so.  A row's own cpu stands in for its reference until the step has a
- * better run here.
+ * That sum, and the row's own cpu against its reference work, the least
+ * cpu its step was ever done in here, are filed by the load the row ran at
+ * for the machine's curve, see sais_plan_curve_add(): a machine that's
+ * thrashing burns as much cpu as ever, the rows show it as busy as it is,
+ * but it gets less done with it, and only the reference says so.  A row's
+ * own cpu stands in for its reference until the step has a better run
+ * here.
  *
  * The rows are the basis's, from every machine of it, and hw is the one
  * this row ran on: only its own rows ran alongside it.
@@ -251,12 +253,20 @@ sais_plan_curve_add(sais_basis_t *basis, int load_x100, int useful);
 
 static int
 sais_plan_row_add(sais_basis_t *basis, const char *hw, lws_usec_t start,
-		  lws_usec_t end, int rate, int useful, int load_x100)
+		  lws_usec_t end, uint64_t cpu, uint64_t ref, int load_x100)
 {
-	int sum = rate, usum = useful, n;
+	int rate, sum, n;
 
-	if (end <= start || rate <= 0)
+	if (end <= start || !cpu)
 		return 0;
+
+	if (!ref || ref > cpu)
+		ref = cpu;
+
+	rate = (int)((cpu * 1000) / (uint64_t)(end - start));
+	if (rate <= 0)
+		return 0;
+	sum = rate;
 
 	for (n = 0; n < SAIS_PLAN_CAP_RING; n++) {
 		lws_usec_t os = basis->ring[n].start, oe = basis->ring[n].end,
@@ -275,19 +285,17 @@ sais_plan_row_add(sais_basis_t *basis, const char *hw, lws_usec_t start,
 			continue;
 
 		sum	+= basis->ring[n].rate;
-		usum	+= basis->ring[n].useful;
 	}
 
 	basis->ring[basis->ring_next].start	= start;
 	basis->ring[basis->ring_next].end	= end;
 	basis->ring[basis->ring_next].rate	= rate;
-	basis->ring[basis->ring_next].useful	= useful;
 	lws_strncpy(basis->ring[basis->ring_next].hw, hw,
 		    sizeof(basis->ring[basis->ring_next].hw));
 	basis->ring_next = (basis->ring_next + 1) % SAIS_PLAN_CAP_RING;
 
-	if (load_x100 >= 0 && usum > 0)
-		sais_plan_curve_add(basis, load_x100, usum);
+	if (load_x100 >= 0)
+		sais_plan_curve_add(basis, load_x100, sum, cpu, ref);
 
 	if (sum <= basis->cap_x1000)
 		return 0;
@@ -297,16 +305,11 @@ sais_plan_row_add(sais_basis_t *basis, const char *hw, lws_usec_t start,
 	return 1;
 }
 
-/*
- * The cores a row got (x1000) and when it ran, from what the row says, and
- * in *useful the cores of its reference work: its own cpu when it has no
- * reference, or a better one than that
- */
+/* when a row ran, from what it says; 0 if it can't say */
 
 static int
-sais_plan_row_rate(uint64_t unix_time, uint64_t wall, uint64_t cpu,
-		   uint64_t ref, lws_usec_t *start, lws_usec_t *end,
-		   int *useful)
+sais_plan_row_span(uint64_t unix_time, uint64_t wall, lws_usec_t *start,
+		   lws_usec_t *end)
 {
 	if (!wall || !unix_time)
 		return 0;
@@ -314,11 +317,7 @@ sais_plan_row_rate(uint64_t unix_time, uint64_t wall, uint64_t cpu,
 	*end	= (lws_usec_t)unix_time * LWS_US_PER_SEC;
 	*start	= *end - (lws_usec_t)wall;
 
-	if (!ref || ref > cpu)
-		ref = cpu;
-	*useful = (int)((ref * 1000) / wall);
-
-	return (int)((cpu * 1000) / wall);
+	return 1;
 }
 
 /* "4.1", or "?" for a machine nothing has been measured on */
@@ -429,20 +428,31 @@ sais_plan_curve_recalc(sais_basis_t *basis)
 }
 
 /*
- * A row's load bucket has had another row, and the most work the machine
- * was seen getting done at once there is kept: each row's sum is a floor,
- * the rows beside it that hadn't landed yet aren't in it, and the most of
- * the floors is the nearest to what the machine does at the load
+ * A row's load bucket has had another row.  Two things are kept there, and
+ * they're different kinds of measure.  The cores the machine was seen
+ * keeping busy at once, the row's and its company's together, is a floor:
+ * the rows beside it that hadn't landed yet aren't in it, so the most of
+ * the floors is nearest to what the machine does at the load.  The cpu the
+ * row burned against the reference work it got done with it is a ratio
+ * that holds for that run alone, how dear a unit of work came at the load,
+ * and the most of those would be the least-thrashed moment the machine
+ * ever had there, not what it does; the mean is nearest, weighted by work,
+ * which the sums of cpu and reference give.  A row that is its step's own
+ * reference says a unit cost what it cost it, which is a true measure of
+ * its run as any other row's is.
  */
 
 static void
-sais_plan_curve_add(sais_basis_t *basis, int load_x100, int useful)
+sais_plan_curve_add(sais_basis_t *basis, int load_x100, int busy,
+		    uint64_t cpu, uint64_t ref)
 {
 	int b = sais_plan_bucket(load_x100);
 
 	basis->n[b]++;
-	if (useful > basis->seen[b])
-		basis->seen[b] = useful;
+	if (busy > basis->busy[b])
+		basis->busy[b] = busy;
+	basis->cpu[b] += cpu;
+	basis->ref[b] += ref;
 }
 
 /* read the basis's rows the first time we need its curve */
@@ -465,7 +475,9 @@ sais_plan_curve(struct vhd *vhd, sais_basis_t *basis)
 
 	basis->curve_loaded = 1;
 	memset(basis->n, 0, sizeof(basis->n));
-	memset(basis->seen, 0, sizeof(basis->seen));
+	memset(basis->busy, 0, sizeof(basis->busy));
+	memset(basis->cpu, 0, sizeof(basis->cpu));
+	memset(basis->ref, 0, sizeof(basis->ref));
 
 	/*
 	 * The rows are filed under the machine they ran on, and the basis's
@@ -476,10 +488,10 @@ sais_plan_curve(struct vhd *vhd, sais_basis_t *basis)
 	lws_snprintf(glob, sizeof(glob), "%s-[0-9]*", basis->name);
 
 	/*
-	 * The cores it was seen delivering at once, and the work it was seen
-	 * getting done at once at each load, oldest row first so the rows
-	 * that ran together meet in the ring.  Each row's reference is the
-	 * least cpu its step was ever done in here, from any of its rows.
+	 * The cores it was seen keeping busy at once, and what a unit of work
+	 * cost it at each load, oldest row first so the rows that ran
+	 * together meet in the ring.  Each row's reference is the least cpu
+	 * its step was ever done in here, from any of its rows.
 	 */
 	if (sqlite3_prepare_v2(vhd->pdb_metrics,
 			"SELECT m.unix_time, m.wallclock_us, m.us_cpu_user + "
@@ -500,7 +512,6 @@ sais_plan_curve(struct vhd *vhd, sais_basis_t *basis)
 			const char *hw = (const char *)
 						sqlite3_column_text(stmt, 5);
 			lws_usec_t start, end;
-			int rate, useful = 0;
 
 			if (!hw)
 				continue;
@@ -508,18 +519,16 @@ sais_plan_curve(struct vhd *vhd, sais_basis_t *basis)
 			if (strcmp(bn, basis->name))
 				continue;
 
-			rate = sais_plan_row_rate(
+			if (sais_plan_row_span(
 				(uint64_t)sqlite3_column_int64(stmt, 0),
 				(uint64_t)sqlite3_column_int64(stmt, 1),
-				(uint64_t)sqlite3_column_int64(stmt, 2),
-				(uint64_t)sqlite3_column_int64(stmt, 4),
-				&start, &end, &useful);
-			if (rate)
-				sais_plan_row_add(basis, hw, start, end, rate,
-						  useful,
-						  sqlite3_column_type(stmt, 3) ==
-						  SQLITE_NULL ? -1 :
-						  sqlite3_column_int(stmt, 3));
+				&start, &end))
+				sais_plan_row_add(basis, hw, start, end,
+					(uint64_t)sqlite3_column_int64(stmt, 2),
+					(uint64_t)sqlite3_column_int64(stmt, 4),
+					sqlite3_column_type(stmt, 3) ==
+						SQLITE_NULL ? -1 :
+						sqlite3_column_int(stmt, 3));
 			rows++;
 		}
 		sqlite3_finalize(stmt);
@@ -575,14 +584,14 @@ sais_plan_curve(struct vhd *vhd, sais_basis_t *basis)
 
 	sais_plan_curve_recalc(basis);
 
-	lwsl_notice("%s: %s: %d rows, seen delivering %s cores\n",
+	lwsl_notice("%s: %s: %d rows, seen keeping %s cores busy\n",
 		    __func__, basis->name, rows,
 		    sais_plan_fmt_cap(basis, c, sizeof(c)));
 }
 
 /*
- * What each unit of demand gets of a core at a load (x1000), as we'll
- * assume it: the most work the machine was seen getting done at once at
+ * What each unit of demand keeps busy of a core at a load (x1000), as we'll
+ * assume it: the most cores the machine was seen keeping busy at once at
  * that load over the load, or at any higher load when that showed more per
  * unit, a tenth more when the load itself was seen once and less with
  * more, since each sighting is a floor; a load with no rows at or above it
@@ -595,7 +604,7 @@ sais_plan_curve(struct vhd *vhd, sais_basis_t *basis)
  */
 
 static int
-sais_plan_eff_opt(const sais_basis_t *basis, int load)
+sais_plan_unit(const sais_basis_t *basis, int load)
 {
 	int b = sais_plan_bucket(load * 100), n, best = 0, at = -1;
 
@@ -613,7 +622,7 @@ sais_plan_eff_opt(const sais_basis_t *basis, int load)
 		if (!basis->n[n])
 			continue;
 
-		eff = basis->seen[n] / sais_plan_ladder[n];
+		eff = basis->busy[n] / sais_plan_ladder[n];
 		if (eff > best) {
 			best = eff;
 			at = n;
@@ -630,15 +639,55 @@ sais_plan_eff_opt(const sais_basis_t *basis, int load)
 	/* nothing at or above it: the nearest load below that has rows */
 	for (n = b - 1; n >= 0; n--)
 		if (basis->n[n])
-			return basis->seen[n] / sais_plan_ladder[n];
+			return basis->busy[n] / sais_plan_ladder[n];
 
 	return 1000;
 }
 
 /*
- * What the machine delivers at a load, cores x1000: what its rows say each
- * unit gets at that load, times the load, but at most its capacity; less
- * than that where its rows show the load makes it thrash.
+ * What a unit of work costs the machine at a load, cpu over reference
+ * x1000, never under 1000: the mean over the rows at that load, weighted by
+ * their work.  Contention only costs, so a unit comes no dearer at this
+ * load than at any higher one that has rows, and that is what the load is
+ * held to.  A load with no rows at or above it is taken as dear as the
+ * nearest load below it that has some, or as nothing when none has: a
+ * machine's first rows make it look good, and the curve is where it learns
+ * otherwise.
+ */
+
+static int
+sais_plan_waste(const sais_basis_t *basis, int load)
+{
+	int b = sais_plan_bucket(load * 100), n, least = 0;
+
+	for (n = b; n < SAIS_PLAN_RUNGS; n++) {
+		int w;
+
+		if (!basis->n[n] || !basis->ref[n])
+			continue;
+
+		w = (int)((basis->cpu[n] * 1000) / basis->ref[n]);
+		if (!least || w < least)
+			least = w;
+	}
+
+	if (!least)
+		for (n = b - 1; n >= 0; n--)
+			if (basis->n[n] && basis->ref[n]) {
+				least = (int)((basis->cpu[n] * 1000) /
+							basis->ref[n]);
+				break;
+			}
+
+	return least < 1000 ? 1000 : least;
+}
+
+/*
+ * What the machine delivers at a load, cores of work x1000: the cores its
+ * rows say the load keeps busy, each unit's times the load but at most its
+ * capacity, over what a unit of work costs it at that load.  A machine that
+ * thrashes at a load is as busy as ever there and delivers less, and that
+ * is what makes a higher load a worse one.
  */
 
 static int
@@ -649,11 +698,11 @@ sais_plan_deliver(const sais_basis_t *basis, int load)
 	if (load <= 0)
 		return 0;
 
-	t = (int64_t)load * sais_plan_eff_opt(basis, load);
+	t = (int64_t)load * sais_plan_unit(basis, load);
 	if (basis->cap_x1000 && t > basis->cap_x1000)
 		t = basis->cap_x1000;
 
-	return (int)t;
+	return (int)((t * 1000) / sais_plan_waste(basis, load));
 }
 
 /*
@@ -1566,9 +1615,10 @@ scored:
 			if (cands)
 				sais_task_logf(vhd, task->uuid,
 					"planner: step %d: waits for %s: "
-					"load %d is getting %s of %s cores, "
-					"starting this at -j%d would make it "
-					"%s", build_step + 1, hw->name, load,
+					"load %d is getting %s cores of work "
+					"from %s busy, starting this at -j%d "
+					"would make it %s", build_step + 1,
+					hw->name, load,
 					sais_plan_fmt_cores(d1, sizeof(d1),
 							    wait_rate), c,
 					sais_plan_ladder[best_r],
@@ -1622,23 +1672,23 @@ scored:
 					     humanize_schema_us);
 				sais_task_logf(vhd, task->uuid,
 					"planner: step %d: waits for %s: "
-					"at load %d it would get %s of %s cores "
-					"at -j%d and take %s, the builder "
+					"at load %d it would get %s cores of "
+					"work at -j%d and take %s, the builder "
 					"stops it at %s", build_step + 1,
 					hw->name, load,
 					sais_plan_fmt_cores(d1, sizeof(d1),
-							    slow_share), c,
+							    slow_share),
 					sais_plan_ladder[slow_r], d3, d2);
 			} else if (thin_r >= 0)
 				sais_task_logf(vhd, task->uuid,
 					"planner: step %d: waits for %s: "
-					"at load %d it would get %s of %s cores "
-					"at -j%d, too little for a first run "
-					"here to be sure of finishing",
+					"at load %d it would get %s cores of "
+					"work at -j%d, too little for a first "
+					"run here to be sure of finishing",
 					build_step + 1, hw->name,
 					load,
 					sais_plan_fmt_cores(d1, sizeof(d1),
-							    thin_share), c,
+							    thin_share),
 					sais_plan_ladder[thin_r]);
 			else if (fits)
 				sais_task_logf(vhd, task->uuid,
@@ -1687,7 +1737,9 @@ scored:
 		lws_humanize(d3 + 2, sizeof(d3) - 2, (uint64_t)best_wall,
 			     humanize_schema_us);
 	}
-	sais_plan_fmt_cap(hw->basis, c, sizeof(c));
+	/* of what the machine gets done at the load it will be at */
+	sais_plan_fmt_cores(c, sizeof(c),
+			    sais_plan_deliver(hw->basis, load + plan->demand));
 
 	/*
 	 * The builder may refuse the step, for memory say, and it's offered
@@ -1704,7 +1756,7 @@ scored:
 	hw->start_load		= load;
 
 	sais_task_logf(vhd, task->uuid, "planner: step %d: -j%d (%s), %s "
-		       "load %d -> %d, gets %s of %s cores%s%s%s",
+		       "load %d -> %d, gets %s of %s cores of work%s%s%s",
 		       build_step + 1, task->parallel,
 		       sais_plan_kind_name(st.kind), hw->name, load,
 		       load + plan->demand,
@@ -1869,8 +1921,7 @@ sais_planner_metric_arrived(struct vhd *vhd, const sai_build_metric_t *m)
 	sai_uuid_list_t *ul;
 
 	if (hw) {
-		int rate, useful = 0, was, at = 0, got = 0, best_at = 0,
-		    best = 0, rose = 0;
+		int was, at = 0, got = 0, best_at = 0, best = 0, rose = 0;
 		sais_basis_t *basis = hw->basis;
 		lws_usec_t start, end;
 		char c[16];
@@ -1882,26 +1933,25 @@ sais_planner_metric_arrived(struct vhd *vhd, const sai_build_metric_t *m)
 			basis->mem_typ = m->peak_mem_rss;
 
 		/*
-		 * The cores it got, with those that ran with it, are cores
-		 * the machine has; the work it got done with them, at the
+		 * The cores it kept busy, with those that ran with it, are
+		 * cores the machine has; what it got done with them, at the
 		 * load it ran at, is the machine's curve
 		 */
-		rate = sais_plan_row_rate(m->unix_time ? m->unix_time :
+		if (m->step > 2 &&
+		    sais_plan_row_span(m->unix_time ? m->unix_time :
 						(uint64_t)lws_now_secs(),
-					  m->wallclock_us,
-					  m->us_cpu_user + m->us_cpu_sys,
-					  m->ref_cpu, &start, &end, &useful);
-		if (m->step > 2 && rate &&
-		    sais_plan_row_add(basis, hw->name, start, end, rate,
-				      useful, m->load_x100)) {
+				       m->wallclock_us, &start, &end) &&
+		    sais_plan_row_add(basis, hw->name, start, end,
+				      m->us_cpu_user + m->us_cpu_sys,
+				      m->ref_cpu, m->load_x100)) {
+
 			rose = 1;
 			sais_plan_fmt_cap(basis, c, sizeof(c));
-			lwsl_notice("%s: %s: seen delivering %s "
-				    "cores\n", __func__, basis->name,
-				    c);
+			lwsl_notice("%s: %s: seen keeping %s cores busy\n",
+				    __func__, basis->name, c);
 			sais_task_logf(vhd, m->task_uuid, "planner: step %d: "
-				       "from this, %s is seen delivering "
-				       "%s cores", m->step, basis->name,
+				       "from this, %s is seen keeping %s "
+				       "cores busy", m->step, basis->name,
 				       c);
 		}
 
@@ -1919,9 +1969,10 @@ sais_planner_metric_arrived(struct vhd *vhd, const sai_build_metric_t *m)
 								basis->ceiling)
 				sais_task_logf(vhd, m->task_uuid, "planner: "
 					"step %d: from this, %s is seen "
-					"delivering %s cores at load %d, "
-					"against %s at load %d: allowing up to "
-					"%d from now", m->step, basis->name,
+					"getting %s cores of work done at load "
+					"%d, against %s at load %d: allowing "
+					"up to %d from now", m->step, basis->name,
+
 					sais_plan_fmt_cores(d1, sizeof(d1), got),
 					at,
 					sais_plan_fmt_cores(d2, sizeof(d2), best),

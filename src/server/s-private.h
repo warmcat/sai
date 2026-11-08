@@ -357,11 +357,18 @@ typedef struct sais_basis {
 	char			name[96];	/* sais_hardware_basis_name() */
 
 	/*
-	 * its curve: per load bucket, rows filed there and the most cores of
-	 * reference work it was seen getting done at once there, x1000
+	 * Its curve, per load bucket: the rows filed there; the most cores it
+	 * was seen keeping busy at once there, x1000, which each row sets a
+	 * floor under, so the most is nearest the truth; and the cpu those
+	 * rows burned against the reference work they got done with it, us,
+	 * whose ratio is what a unit of work costs the machine at that load,
+	 * each row's being a measure of its own run, so the mean is nearest
+	 * the truth.  See sais_plan_deliver().
 	 */
 	int			n[SAIS_PLAN_RUNGS];
-	int			seen[SAIS_PLAN_RUNGS];
+	int			busy[SAIS_PLAN_RUNGS];
+	uint64_t		cpu[SAIS_PLAN_RUNGS];
+	uint64_t		ref[SAIS_PLAN_RUNGS];
 	char			curve_loaded;
 	/* the most cores it was seen delivering at once, x1000, 0 unknown */
 	int			cap_x1000;
@@ -373,9 +380,9 @@ typedef struct sais_basis {
 	 */
 	struct {
 		lws_usec_t	start, end;
-		int		rate;		/* cores x1000 it delivered to it */
-		int		useful;		/* ... of which were its reference work */
+		int		rate;		/* cores x1000 it kept busy */
 		char		hw[96];		/* the machine, sais_hardware_t.name */
+
 	}			ring[SAIS_PLAN_CAP_RING];
 	int			ring_next;
 	int			ceiling;	/* the most demand it may carry, 0 no limit */

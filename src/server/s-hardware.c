@@ -361,7 +361,7 @@ sais_hardware_plat_gone(struct vhd *vhd, sai_plat_t *sp)
 	sais_hardware_kick(vhd, hw);
 }
 
-/* "rv2: load 6, 3.9 of 4.1 cores", for the web and the logs */
+/* "rv2: load 6, 3.9 cores of work from 4.1 busy", for the web and the logs */
 
 void
 sais_hardware_describe(const sai_plat_t *sp, char *info, size_t info_len)
@@ -389,7 +389,9 @@ sais_hardware_describe(const sai_plat_t *sp, char *info, size_t info_len)
 		lws_snprintf(upto, sizeof(upto), " of up to %d", hw->basis->ceiling);
 
 	if (hw->basis->cap_x1000)
-		lws_snprintf(cores, sizeof(cores), ", %s of %s cores",
+		lws_snprintf(cores, sizeof(cores),
+			     ", %s cores of work from %s busy",
+
 			     sais_plan_fmt_cores(c1, sizeof(c1),
 					sais_plan_delivered(hw->vhd, hw)),
 			     sais_plan_fmt_cores(c2, sizeof(c2),
