@@ -188,13 +188,33 @@ when its newest run at `-j2` or more is older than 14 days it's given `-j2`
 once more, in case it has learned to use it or the run that decided was
 unlucky.
 
-**The decision.**  Each `-j` the step could start at is tried.  The shares
-of everything on the machine with it added say what the machine would get
-done, and the best start is taken if it gets within 2% of waiting; among
-starts that tie the smaller `-j` wins, so nothing is spent on no gain,
-except the probe rung above when nothing running has a finish to lose.  A
-step's work over its share is how long it will take, and the builder stops
-a step at its limit, which it tells the server with its platforms
+**The decision.**  Each `-j` the step could start at is tried, and a `-j`
+may start at all only where the machine gets as much done with the step on
+it as without, within 2%: past that the load is over the knee, and
+everything on the machine pays for the one added, so the step waits for
+the load to fall.  Among the `-j` that may start, the one that gets
+everything on the machine finished soonest wins.  That is found by letting
+things run on from here: each step in flight, this one included, has its
+share of what the machine delivers at the load, the first to finish its
+work leaves, the load falls and the shares are dealt again, until every
+step whose work is known is done, and the sum of their finishing times is
+the `-j`'s score; a first run or an idle slice, whose work isn't known,
+stays for the duration.  The sum is least when the machine is kept at
+work: a make started at `-j1` beside four that finish in five minutes would
+have the machine to itself for the next ten, so the sum says to take the
+`-j` that uses it, since the four lose seconds to it and the make gains
+minutes; while beside four that have longer left than it has, a bigger `-j`
+only puts them off, and the sum says `-j1`.  A build step that counts 1 and
+is slowed by what starts beside it is a cost in the sum like any other,
+seconds for a cmake with seconds left, and not a veto: the rule that kept
+such a step at seven tenths of what it gets alone held a ten-minute make at
+`-j1` to spare a one-minute cmake twenty seconds.  Among `-j` within 2% of
+the best the smaller wins, so nothing is spent on no gain, except the
+probe rung above, which may take a tie it reaches.  The step's finish in
+that run is how long it will take, and is logged with the start, with what
+the smallest `-j` that could start would have taken when a bigger one was
+chosen, and quoted if the builder times the step out anyway.  The builder
+stops a step at its limit, which it tells the server with its platforms
 (`step_timeout_secs`, 30 minutes when it doesn't say): a `-j` at which the
 step wouldn't be done in half the limit isn't scored, unless the step
 couldn't manage that even alone, when it's held to the limit itself; a step
@@ -202,24 +222,15 @@ that would overrun the limit alone fails wherever it runs, and isn't held
 at all.  Nor is a `-j` scored at which a step already running, with what it
 has left to do at the share it would have left, couldn't finish inside
 three quarters of its limit: what a step was given when it started is kept
-when others arrive.  Nor is a `-j` scored at which a build step that counts
-1, this one or one running, would have less than seven tenths of what it
-would get on the machine by itself: it can't make that up with `-j`, it
-just takes that much longer, and what it costs the compiles beside it is
-small.  By itself and not the cores it can use, since that is the most it
-was ever seen using and its share is drawn from the machine's curve, two
-different measures: a cmake that can use 0.9 cores on a machine whose rows
-at load 1 show 0.5 of work done would be under seven tenths with nothing
-else running, and every build step on the machine waited at a load that
-couldn't fall.  A step's first run here, whose work isn't known, isn't
-started on less than a core, or half the machine's capacity when that's
-less, since it would only time out.  Each of these waits for the load to
-fall, so none of them holds a step back from a machine with no real load,
-where it can't.  The prediction is logged with the
-start, and quoted if the builder times the step out anyway.  A machine
-with nothing measured on it carries a load of 4 until a row lands, and a
-machine that ran out of memory or timed steps out at a load isn't put there
-again, see below.
+when others arrive, and since that guards a hard limit it is judged on the
+shares now, not on the run on.  A step's first run here, whose work isn't
+known, isn't started on less than a core, or half the machine's capacity
+when that's less, since it would only time out, and is scored by what the
+machine gets done, since its finish can't be.  Each of these waits for the
+load to fall, so none of them holds a step back from a machine with no
+real load, where it can't.  A machine with nothing measured on it carries a
+load of 4 until a row lands, and a machine that ran out of memory or timed
+steps out at a load isn't put there again, see below.
 
 Nothing is ever run alone to be measured, and no machine is held: a step
 that waits does so because every way of starting it would get less done,
@@ -238,11 +249,10 @@ The task's log says what was decided for each step, in those terms:
 planner: step 3: -j4 (uses -j), rv2 load 2 -> 6, gets 3.8 of 6.1 cores of work, 1:12min
 planner: step 4: -j1 (doesn't use -j), rv2 load 6 -> 7, gets 0.9 of 6.0 cores of work, 41.2s
 planner: step 4: -j6 (uses -j), rv2 load 0 -> 6, gets 5.1 of 5.1 cores of work, 58.0s to see if more -j pays
+planner: step 4: -j8 (uses -j), rv2 load 8 -> 16, gets 2.8 of 4.5 cores of work, 6:12min; -j1 would take 15:58min
 planner: step 3: waits for rv2: at load 23 it would get 0.3 cores of work at -j1 and take 35:22min, the builder stops it at 30:00min
 planner: step 3: waits for rv2: starting this at -j4 would leave a step that has run for 9:10min finishing at 26:40min of the 30:00min its builder allows
 planner: step 3: waits for rv2: load 6 is getting 5.8 cores of work from 7.9 busy, starting this at -j2 would make it 5.5
-planner: step 3: waits for rv2: at load 14 it would get 0.3 cores against 0.9 alone, and can't use -j to make that up
-planner: step 4: waits for rv2: starting this at -j8 would leave a step that counts 1 with 0.4 cores against 0.9 alone
 planner: step 5: from this, rv2 is seen keeping 8.3 cores busy
 planner: step 5: from this, rv2 is allowed up to 17
 planner: step 4: from this, rv2 is seen getting 5.1 cores of work done at load 24, against 8.2 at load 12: allowing up to 16 from now

@@ -65,25 +65,35 @@
  * more than one core scales with -j; one that was given -j2 or more and
  * didn't is fixed, counts 1 on the machine and runs -j1.
  *
- * The decision.  Each -j the step could start at is tried: the shares of
- * everything on the machine with it added say what the machine would get
- * done, and the best start wins if it gets within 2% of waiting; ties go to
- * starting, and among starts to the smaller -j, unless the larger is the
- * probe above and nothing running has a finish to lose.  A start that
- * wouldn't be done in half the builder's limit isn't one of the ways,
- * unless the step couldn't manage that even alone, when it's held to the
- * limit itself; one that would overrun the limit alone fails wherever it
- * runs and isn't held at all.  Nor is a start that would leave a step
- * already running unable to finish in three quarters of its limit at the
- * share it would have left: what a step was given when it started is kept
- * when others arrive.  Nor is one that would leave a build step that counts
- * 1, this one or one running, with less than seven tenths of what it would
- * get alone, since it can't make that up with -j.  None of these holds a
- * step back from a machine with no real load, which can't fall.  A machine
- * nothing has been measured on carries a load of 4 until a row lands; one
- * that ran out of memory or timed steps out at a load isn't put there
- * again, and a step timed out at twice what the plan gave it, with
- * company, was starved.
+ * The decision.  Each -j the step could start at is tried.  It may start
+ * at all only where the machine gets as much done with it on as without,
+ * within 2%: past that the load is over the knee and everything on the
+ * machine pays for the one added, so the step waits for the load to fall.
+ * Among the -j that may start, the one that gets everything on the machine
+ * finished soonest wins, found by running things on from here: each step
+ * has its share of what the machine delivers at the load, the first to
+ * finish its work leaves, the load falls and the shares are dealt again,
+ * and the sum of the finishing times is the -j's score, see
+ * sais_plan_drain().  That sees what the shares now don't, that what's
+ * running is about to leave, and a make started at -j1 beside four that
+ * finish in five minutes would have the machine to itself for ten; and it
+ * counts the slowing of a step that counts 1 as the seconds it costs,
+ * where a rule that kept such a step at seven tenths of what it gets alone
+ * once held a ten-minute make at -j1 to spare a one-minute cmake twenty
+ * seconds.  Among -j within 2% of the best the smaller wins, except the
+ * probe above, which may take a tie it reaches.  A start that wouldn't be
+ * done in half the builder's limit isn't one of the ways, unless the step
+ * couldn't manage that even alone, when it's held to the limit itself; one
+ * that would overrun the limit alone fails wherever it runs and isn't held
+ * at all.  Nor is a start that would leave a step already running unable
+ * to finish in three quarters of its limit at the share it would have
+ * left: what a step was given when it started is kept when others arrive,
+ * and that guards a hard limit, so it's judged on the shares now and not
+ * on the run on.  None of these holds a step back from a machine with no
+ * real load, which can't fall.  A machine nothing has been measured on
+ * carries a load of 4 until a row lands; one that ran out of memory or
+ * timed steps out at a load isn't put there again, and a step timed out at
+ * twice what the plan gave it, with company, was starved.
  *
  * The task's log says what was decided for each step and why, in those
  * terms, see sais_planner_plan_step().
@@ -125,8 +135,8 @@ const int sais_plan_ladder[SAIS_PLAN_RUNGS] =
 #define SAIS_PLAN_DEADLINE_PCT		50
 /* and a step already running is kept able to finish in this much of its */
 #define SAIS_PLAN_PROTECT_PCT		75
-/* a step that counts 1 isn't left with less than this much of what it gets alone */
-#define SAIS_PLAN_FIXED_PCT		70
+/* a bigger -j must have everything finished this much sooner to be worth it */
+#define SAIS_PLAN_GAIN_PCT		2
 /* a step timed out after this many times what the plan gave it was starved */
 #define SAIS_PLAN_OVERRUN_X		2
 /* rows that ran together for this much of both their lengths add up */
@@ -730,7 +740,7 @@ struct sais_plan_sharer {
 	int		demand;
 	int		own;		/* the cores it can use, x1000 */
 	int		share;		/* the cores it gets, x1000 */
-	int		alone;		/* what it would get by itself, x1000 */
+	uint64_t	left;		/* the work it has left, us of a core, 0 unknown */
 };
 
 static lws_usec_t
@@ -741,9 +751,29 @@ sais_plan_limit(const sai_plat_t *sp)
 }
 
 /*
+ * What a running step has left to do, us of a core, or 0 when its work isn't
+ * known.  Its work is the least cpu it ever took, and a run often takes a
+ * little more: one that has had that much isn't done and isn't left
+ * unguarded, it's taken to have a quarter of it still to do.
+ */
+
+static uint64_t
+sais_plan_left(const sai_uuid_list_t *ul)
+{
+	uint64_t had;
+
+	if (!ul->work || !ul->step_started)
+		return 0;
+
+	had = ul->work_done / 1000;
+
+	return had >= ul->work ? ul->work / 4 : ul->work - had;
+}
+
+/*
  * Everything in flight on the machine but skip, with the candidate last when
  * it has a demand.  Returns how many, and the machine's load with it all in
- * *load.
+ * *load.  The candidate's work left is for the caller to say.
  */
 
 static int
@@ -776,7 +806,7 @@ sais_plan_sharers(struct vhd *vhd, const sais_hardware_t *hw,
 			s[n].demand	= ul->demand;
 			s[n].own	= ul->own > 0 ? ul->own : 1000;
 			s[n].share	= 0;
-			s[n].alone	= 0;
+			s[n].left	= sais_plan_left(ul);
 			*load += ul->demand;
 			n++;
 		} lws_end_foreach_dll(q);
@@ -788,7 +818,7 @@ sais_plan_sharers(struct vhd *vhd, const sais_hardware_t *hw,
 		s[n].demand	= cand_demand;
 		s[n].own	= cand_own > 0 ? cand_own : 1000;
 		s[n].share	= 0;
-		s[n].alone	= 0;
+		s[n].left	= 0;
 		*load += cand_demand;
 		n++;
 	}
@@ -889,7 +919,8 @@ sais_plan_delivered(struct vhd *vhd, const sais_hardware_t *hw)
  * time?  Returns the first that would, or NULL.  A running step's work is
  * known when it has rows; what it has had is what the machine gave it while
  * it ran, and the rest at the share it would have left is how much longer
- * it would take.
+ * it would take.  At the share now, not with what else is running finishing
+ * meanwhile: this guards the builder's hard limit, and errs that way.
  */
 
 static struct sais_plan_sharer *
@@ -900,20 +931,11 @@ sais_plan_starves(struct sais_plan_sharer *s, int n, lws_usec_t now,
 
 	for (i = 0; i < n; i++) {
 		sai_uuid_list_t *ul = s[i].ul;
-		uint64_t had, left;
+		uint64_t left = s[i].left;
 		lws_usec_t t;
 
-		if (!ul || !ul->work || !ul->step_started || !s[i].limit)
+		if (!ul || !left || !s[i].limit)
 			continue;
-
-		/*
-		 * Its work is the least cpu it ever took, and a run often
-		 * takes a little more: one that has had that much isn't done
-		 * and isn't left unguarded, it's taken to have a quarter of
-		 * it still to do
-		 */
-		had = ul->work_done / 1000;
-		left = had >= ul->work ? ul->work / 4 : ul->work - had;
 
 		if (s[i].share <= 0)
 			t = s[i].limit * 2;
@@ -931,49 +953,110 @@ sais_plan_starves(struct sais_plan_sharer *s, int n, lws_usec_t now,
 }
 
 /*
- * A build step that counts 1 can't be given more -j to make up for a thin
- * share, it just takes that much longer: it isn't left with less than
- * SAIS_PLAN_FIXED_PCT of what it would get on the machine by itself,
- * whether it's the one starting or something is starting beside it.
- * Returns the one that would be, else NULL.  Git steps are io and short,
- * and idle slices give way, so neither is kept.
+ * How things go on from here with these shares, until every step whose work
+ * is known is done: each runs at its share of what the machine delivers at
+ * the load, the first to finish its work leaves, the load falls and the
+ * shares are dealt again.  A step whose work isn't known, a first run or an
+ * idle slice, stays for the duration and isn't counted.  Returns the sum of
+ * the finishing times, us from now, of the steps whose work is known, and
+ * in *cand_done the candidate's, 0 if it has none.
  *
- * Against what it would get alone, not the cores it can use: that is the
- * most it was ever seen using, and its share is drawn from the machine's
- * curve, which is what got done of reference work.  A cmake on the M1 can
- * use 0.9 cores at its best and the machine's rows at load 1 show 0.5 of
- * work done, so with nothing else running it was always under seven
- * tenths, and every build step of six tasks waited at load 0 for a load
- * that couldn't fall.  What it would get alone is the planner's own figure
- * on the same footing as its share, and alone they are equal.
+ * The sum of finishing times is the measure of the schedule: the -j that
+ * makes it least has everything on the machine done soonest on average,
+ * which is to take a bigger share while that finishes this sooner than it
+ * puts off the rest, and a smaller one where the rest have less left than
+ * this has.  What it sees that the shares now don't is the drain: a make
+ * started at -j1 beside four that finish in five minutes has the machine
+ * to itself for the next ten, and the sum says to take the -j that uses
+ * it, since the four lose seconds to that and the make gains minutes.  A
+ * step that counts 1 and is slowed by what starts beside it is in the sum
+ * as the seconds that costs it, no more and no less.
+ *
+ * Works on a copy, since the shares are dealt again as steps leave and the
+ * caller wants them as they are now.  Each round removes a step or ends,
+ * and the shares are a pass over the steps, so this is at most the square
+ * of the steps on the machine, 64 at the outside, per -j tried.
  */
 
-static struct sais_plan_sharer *
-sais_plan_squeezed(const sais_hardware_t *hw, struct sais_plan_sharer *s,
-		   int n)
+static lws_usec_t
+sais_plan_drain(const sais_hardware_t *hw, const struct sais_plan_sharer *s,
+		int n, lws_usec_t *cand_done)
 {
-	int i;
+	struct sais_plan_sharer d[SAIS_PLAN_SHARERS];
+	lws_usec_t t = 0, sum = 0;
+	int i, load, rounds;
 
-	for (i = 0; i < n; i++) {
-		int alone;
+	*cand_done = 0;
+	memcpy(d, s, sizeof(d[0]) * (size_t)n);
 
-		if (s[i].demand != 1 ||
-		    (s[i].ul && (s[i].ul->idle || s[i].ul->step < 3)))
-			continue;
+	for (rounds = 0; rounds < SAIS_PLAN_SHARERS && n; rounds++) {
+		lws_usec_t dt = 0;
+		char any = 0;
 
-		alone = sais_plan_deliver(hw->basis, 1);
-		if (alone > s[i].own)
-			alone = s[i].own;
+		load = 0;
+		for (i = 0; i < n; i++)
+			load += d[i].demand;
+		sais_plan_share(hw, d, n, load);
 
-		if (s[i].share * 100 < alone * SAIS_PLAN_FIXED_PCT) {
-			s[i].alone = alone;
-			return &s[i];
+		/* the first to finish */
+		for (i = 0; i < n; i++) {
+			lws_usec_t tf;
+
+			if (!d[i].left || d[i].share <= 0)
+				continue;
+			tf = (lws_usec_t)((d[i].left * 1000) /
+						(uint64_t)d[i].share);
+			if (!any || tf < dt) {
+				dt = tf;
+				any = 1;
+			}
+		}
+		if (!any)
+			break;
+		if (dt < 1)
+			dt = 1;
+		t += dt;
+
+		/* everything had that long at its share; what's done leaves */
+		for (i = 0; i < n;) {
+			uint64_t did;
+
+			if (!d[i].left || d[i].share <= 0) {
+				i++;
+				continue;
+			}
+			did = ((uint64_t)d[i].share * (uint64_t)dt) / 1000;
+			if (did >= d[i].left ||
+			    (d[i].left * 1000) / (uint64_t)d[i].share <=
+							(uint64_t)dt) {
+				sum += t;
+				if (!d[i].ul)
+					*cand_done = t;
+				d[i] = d[--n];
+				continue;
+			}
+			d[i].left -= did;
+			i++;
 		}
 	}
 
-	return NULL;
+	/* work left that nothing would finish: as late as it gets */
+	for (i = 0; i < n; i++)
+		if (d[i].left) {
+			lws_usec_t never = t + (lws_usec_t)2 *
+				SAIS_PLAN_STEP_LIMIT_SECS * LWS_US_PER_SEC;
+
+			sum += never;
+			if (!d[i].ul)
+				*cand_done = never;
+		}
+
+	return sum;
 }
 
+/*
+ * The step's own curve
+ */
 /*
  * The step's own curve
  */
@@ -1307,15 +1390,16 @@ void
 sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 		       int build_step, sais_plan_t *plan)
 {
-	struct sais_plan_sharer s[SAIS_PLAN_SHARERS], victim, squeezed;
+	struct sais_plan_sharer s[SAIS_PLAN_SHARERS], victim;
 	int load, all, with, wait_rate = 0, best_rate = -1, best_r = -1,
 	    best_share = 0, best_own = 0, n, i, lo = 0, hi = 0, probe_r = -1,
 	    cands = 0, fits = 0, slow_r = -1, slow_share = 0, thin_r = -1,
-	    thin_share = 0, victim_r = -1, squeezed_r = -1;
+	    thin_share = 0, victim_r = -1, thrash_r = -1, thrash_rate = 0,
+	    low_r = -1;
 	char *key = plan->key, *sh = plan->step_hash, d1[24], d2[24], d3[24],
-	     c[16];
+	     c[16], low[48];
 	lws_usec_t limit, tight, bound = 0, now, best_wall = 0, slow_wall = 0,
-		   victim_proj = 0;
+		   victim_proj = 0, best_sum = 0, low_wall = 0;
 	sai_uuid_list_t *ul = NULL;
 	sais_hardware_t *hw = sp->hw;
 	struct sais_plan_step st;
@@ -1323,7 +1407,6 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 
 	memset(plan, 0, sizeof(*plan));
 	memset(&victim, 0, sizeof(victim));
-	memset(&squeezed, 0, sizeof(squeezed));
 	task->parallel	= SAIS_PLAN_DEFAULT_PARALLEL;
 	plan->demand	= SAIS_PLAN_DEFAULT_PARALLEL;
 	plan->own	= SAIS_PLAN_DEFAULT_PARALLEL * 1000;
@@ -1488,8 +1571,9 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 
 	for (i = lo; i <= hi; i++) {
 		int d = sais_plan_ladder[i], own, cand, rate = 0, j;
+		lws_usec_t wall = 0, proj = 0, sum = 0;
 		struct sais_plan_sharer *v;
-		lws_usec_t wall = 0, proj = 0;
+		char better, tie;
 
 		/* the load it may carry, idle slices aside, they give way */
 		if (load + d > hw->basis->ceiling)
@@ -1505,6 +1589,7 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 
 		/* what everything would get with it started so */
 		n = sais_plan_sharers(vhd, hw, s, ul, d, own, &with);
+		s[n - 1].left = st.ref_cpu;
 		sais_plan_share(hw, s, n, with);
 		cand = s[n - 1].share;
 		for (j = 0; j < n; j++)
@@ -1513,9 +1598,15 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 		if (cand <= 0)
 			continue;
 
+		/*
+		 * How it would go on from here, what's running leaving as it
+		 * finishes and this getting more as it does: how long this
+		 * would take, nearer than its share now says, and the sum of
+		 * every finish, which is what starting it so costs and gains
+		 * all round
+		 */
 		if (st.ref_cpu)
-			wall = (lws_usec_t)((st.ref_cpu * 1000) /
-							(uint64_t)cand);
+			sum = sais_plan_drain(hw, s, n, &wall);
 
 		/*
 		 * The ways it may be made to wait are for the load to fall.
@@ -1553,6 +1644,20 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 			continue;
 		}
 
+		/*
+		 * The machine must get as much done with it on as without,
+		 * near enough: past that the load is over the knee, and
+		 * everything on the machine pays for the one added
+		 */
+		if ((int64_t)rate * 100 <
+		    (int64_t)wait_rate * (100 - SAIS_PLAN_START_MARGIN_PCT)) {
+			if (thrash_r < 0 || rate > thrash_rate) {
+				thrash_r	= i;
+				thrash_rate	= rate;
+			}
+			continue;
+		}
+
 		/* nobody running loses its finish to it */
 		v = sais_plan_starves(s, n - 1, now, &proj);
 		if (v) {
@@ -1564,34 +1669,36 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 			continue;
 		}
 
-		/*
-		 * Nor is a step that counts 1 left on a sliver, running or
-		 * this one: it can't make that up.  This one at -j1 with
-		 * rungs above to try is said nothing of, they speak for it.
-		 */
-		v = sais_plan_squeezed(hw, s, n);
-		if (v) {
-			if (squeezed_r < 0 && (v->ul || i == hi)) {
-				squeezed_r	= i;
-				squeezed	= *v;
-			}
-			continue;
-		}
-
 scored:
 		cands++;
+		if (low_r < 0) {
+			low_r		= i;
+			low_wall	= wall;
+		}
 
 		/*
-		 * The most done wins; a tie goes to the smaller -j, nothing
-		 * is spent on no gain, except to the probe above, which got
-		 * here past the test that nothing running loses its finish
-		 * to it: that is all that is asked of it, since on a machine
-		 * that runs several tasks at once something running always
-		 * has known work, and the probe would never be taken, so no
-		 * step there could ever climb past the -j it has run with.
+		 * Everything finished soonest wins, when this step's work is
+		 * known; else the most done now, which is all there is to go
+		 * on.  Within SAIS_PLAN_GAIN_PCT the smaller -j wins, nothing
+		 * is spent on no gain, except the probe above, which got here
+		 * past the test that nothing running loses its finish to it:
+		 * that is all that is asked of it, since on a machine that
+		 * runs several tasks at once something running always has
+		 * known work, and asking more would mean no step there could
+		 * ever climb past the -j it has run with.
 		 */
-		if (rate > best_rate || (rate == best_rate && i == probe_r)) {
+		if (st.ref_cpu) {
+			better = best_r < 0 || sum * 100 <
+					best_sum * (100 - SAIS_PLAN_GAIN_PCT);
+			tie = !better && sum * 100 <=
+					best_sum * (100 + SAIS_PLAN_GAIN_PCT);
+		} else {
+			better = rate > best_rate;
+			tie = rate == best_rate;
+		}
 
+		if (better || (tie && i == probe_r)) {
+			best_sum	= sum;
 			best_rate	= rate;
 			best_r		= i;
 			best_wall	= wall;
@@ -1600,10 +1707,8 @@ scored:
 		}
 	}
 
-	if (best_r < 0 || (load &&
-	    (int64_t)best_rate * 100 <
-			(int64_t)wait_rate * (100 - SAIS_PLAN_START_MARGIN_PCT))) {
-		/* waiting gets more done, or nothing could start without harm */
+	if (best_r < 0) {
+		/* nothing could start without harm, or without loss */
 		plan->wait = 1;
 
 		if (strcmp(hw->wait_task, task->uuid) ||
@@ -1613,7 +1718,7 @@ scored:
 			hw->wait_step = build_step + 1;
 			sais_plan_fmt_cap(hw->basis, c, sizeof(c));
 
-			if (cands)
+			if (thrash_r >= 0)
 				sais_task_logf(vhd, task->uuid,
 					"planner: step %d: waits for %s: "
 					"load %d is getting %s cores of work "
@@ -1622,9 +1727,9 @@ scored:
 					hw->name, load,
 					sais_plan_fmt_cores(d1, sizeof(d1),
 							    wait_rate), c,
-					sais_plan_ladder[best_r],
+					sais_plan_ladder[thrash_r],
 					sais_plan_fmt_cores(d2, sizeof(d2),
-							    best_rate));
+							    thrash_rate));
 			else if (victim_r >= 0) {
 				lws_humanize(d1, sizeof(d1), (uint64_t)(now -
 						victim.ul->step_started),
@@ -1643,30 +1748,7 @@ scored:
 					build_step + 1, hw->name,
 					sais_plan_ladder[victim_r], d1, d2,
 					d3);
-			} else if (squeezed_r >= 0 && !squeezed.ul)
-				sais_task_logf(vhd, task->uuid,
-					"planner: step %d: waits for %s: "
-					"at load %d it would get %s cores "
-					"against %s alone, and can't use -j to "
-					"make that up", build_step + 1,
-					hw->name, load,
-					sais_plan_fmt_cores(d1, sizeof(d1),
-							    squeezed.share),
-					sais_plan_fmt_cores(d2, sizeof(d2),
-							    squeezed.alone));
-			else if (squeezed_r >= 0)
-				sais_task_logf(vhd, task->uuid,
-					"planner: step %d: waits for %s: "
-					"starting this at -j%d would leave a "
-					"step that counts 1 with %s cores "
-					"against %s alone", build_step + 1,
-					hw->name,
-					sais_plan_ladder[squeezed_r],
-					sais_plan_fmt_cores(d1, sizeof(d1),
-							    squeezed.share),
-					sais_plan_fmt_cores(d2, sizeof(d2),
-							    squeezed.alone));
-			else if (slow_r >= 0) {
+			} else if (slow_r >= 0) {
 				lws_humanize(d3, sizeof(d3), (uint64_t)slow_wall,
 					     humanize_schema_us);
 				lws_humanize(d2, sizeof(d2), (uint64_t)limit,
@@ -1742,6 +1824,15 @@ scored:
 	sais_plan_fmt_cores(c, sizeof(c),
 			    sais_plan_deliver(hw->basis, load + plan->demand));
 
+	/* when a bigger -j than the least that could start was taken, why */
+	low[0] = '\0';
+	if (low_r >= 0 && low_r != best_r && low_wall) {
+		lws_humanize(d2, sizeof(d2), (uint64_t)low_wall,
+			     humanize_schema_us);
+		lws_snprintf(low, sizeof(low), "; -j%d would take %s",
+			     sais_plan_ladder[low_r], d2);
+	}
+
 	/*
 	 * The builder may refuse the step, for memory say, and it's offered
 	 * again every few seconds until it takes it: the same plan for the
@@ -1757,12 +1848,12 @@ scored:
 	hw->start_load		= load;
 
 	sais_task_logf(vhd, task->uuid, "planner: step %d: -j%d (%s), %s "
-		       "load %d -> %d, gets %s of %s cores of work%s%s%s",
+		       "load %d -> %d, gets %s of %s cores of work%s%s%s%s",
 		       build_step + 1, task->parallel,
 		       sais_plan_kind_name(st.kind), hw->name, load,
 		       load + plan->demand,
 		       sais_plan_fmt_cores(d1, sizeof(d1), best_share), c, d3,
-		       best_r == probe_r ? " to see if more -j pays" : "",
+		       best_r == probe_r ? " to see if more -j pays" : "", low,
 		       hw->basis->n[sais_plan_bucket((load + plan->demand) * 100)] ?
 				"" : ", a load not measured yet");
 }
