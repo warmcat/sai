@@ -1123,10 +1123,14 @@ sai_notification_file_upload_cb(void *data, const char *name,
 		 * Branches whose name begins with "_" are scratch branches:
 		 * the push is recorded above so an ad-hoc build can target
 		 * it, but we don't schedule the whole .sai.json against it.
+		 * It gets an empty casual event though, so it's seen.
 		 */
 		if (!strncmp(pss->sn.e.ref, "refs/heads/_", 12)) {
 			lwsl_notice("%s: scratch ref %s recorded, not scheduled\n",
 				    __func__, pss->sn.e.ref);
+			if (sais_event_scratch_push(pss->vhd, &pss->sn.e))
+				lwsl_warn("%s: unable to make scratch push "
+					  "event\n", __func__);
 			goto saifile_done;
 		}
 

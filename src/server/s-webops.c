@@ -569,9 +569,10 @@ sais_casual_find_task(sqlite3 *pdb, const char *taskname, const char *platform,
  *
  * All the casual tasks for one scratch push go in one SAI_ADHOC_CASUAL event,
  * on the scratch ref, so they're seen together under that branch.  It's made
- * when the first one is asked for.  Asking again for one it already has gives
- * that task a new try, keeping the old ones, or with ct->fresh, removes all its
- * tries and starts it again, as for any other task.
+ * empty when the push arrives, see sais_event_scratch_push(), or if the push
+ * predates that, when the first one is asked for.  Asking again for one it
+ * already has gives that task a new try, keeping the old ones, or with
+ * ct->fresh, removes all its tries and starts it again, as for any other task.
  *
  * The browser only names the seed task, the scratch ref, and the hash it was
  * told the ref has; the repo, the tree and what's built come from our own
@@ -888,6 +889,141 @@ bail:
 	lwsac_free(&ac_ev);
 
 	return r;
+}
+
+/*
+ * A push to a scratch branch builds nothing, but it gets its casual event
+ * straight away, still empty: so the push is seen under its branch with its
+ * hash, and that branch comes to the top of the branch list, as it would for
+ * a push that's built.  It confirms the tree any casual tasks asked for on the
+ * branch now will be built on.  sais_event_casual_task() finds it and puts
+ * them in it.
+ *
+ * Only the branch's last push is kept like that: the empty casual events of
+ * its earlier pushes are deleted.  The ones that were given casual tasks are
+ * left alone, they have what was built in them.
+ *
+ * If the tree was pushed to the branch before and its event is still there,
+ * that's the push's event again, it's only made the newest on the branch.
+ *
+ * e is the push's notification; we only take its repo, ref, hash and sec.
+ */
+int
+sais_event_scratch_push(struct vhd *vhd, const sai_event_t *e)
+{
+	struct lwsac *ac = NULL;
+	lws_dll2_owner_t owner;
+	sqlite3 *pdb = NULL;
+	char filt[512], esc[96], esc1[192], again[33];
+	int n, again_state = 0;
+	sai_event_t ev;
+
+	again[0] = '\0';
+	lws_sql_purify(esc, e->repo_name, sizeof(esc));
+	lws_sql_purify(esc1, e->ref, sizeof(esc1));
+	lws_snprintf(filt, sizeof(filt), " and repo_name='%s' and ref='%s' "
+		     "and adhoc=%d and state != %d and ifnull(pruned,0)=0",
+		     esc, esc1, SAI_ADHOC_CASUAL, SAIES_DELETED);
+	n = lws_struct_sq3_deserialize(vhd->server.pdb, filt, NULL,
+				       lsm_schema_sq3_map_event, &owner,
+				       &ac, 0, 100);
+	if (n < 0) {
+		lwsl_err("%s: unable to list %s %s casual events\n", __func__,
+			 e->repo_name, e->ref);
+		return 1;
+	}
+
+	lws_start_foreach_dll(struct lws_dll2 *, p, owner.head) {
+		sai_event_t *pe = lws_container_of(p, sai_event_t, list);
+		unsigned int tasks = 1;
+
+		if (!strcmp(pe->hash, e->hash)) {
+			/* this tree was pushed here before, it has one */
+			lws_strncpy(again, pe->uuid, sizeof(again));
+			again_state = (int)pe->state;
+			continue;
+		}
+
+		if (sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
+					     vhd->sqlite3_path_lhs, pe->uuid, 0,
+					     &pdb))
+			/* we can't see what it has, leave it be */
+			continue;
+
+		if (sqlite3_exec(pdb, "SELECT count(*) FROM tasks",
+				 sql3_get_integer_cb, &tasks, NULL) != SQLITE_OK)
+			tasks = 1;
+		sai_event_db_close(&vhd->sqlite3_cache, &pdb);
+
+		if (!tasks) {
+			lwsl_notice("%s: %s %s: dropping empty %s for %s\n",
+				    __func__, e->repo_name, e->ref, pe->uuid,
+				    pe->hash);
+			sais_event_delete(vhd, pe->uuid);
+		}
+	} lws_end_foreach_dll(p);
+
+	lwsac_free(&ac);
+
+	if (again[0]) {
+		lws_sql_purify(esc, again, sizeof(esc));
+		lws_snprintf(filt, sizeof(filt), "update events set "
+			     "created=%llu where uuid='%s'",
+			     (unsigned long long)lws_now_secs(), esc);
+		sai_sqlite3_statement(vhd->server.pdb, filt,
+				      "scratch push again");
+		sais_eventchange(vhd->h_ss_websrv, again, again_state);
+
+		return 0;
+	}
+
+	memset(&ev, 0, sizeof(ev));
+	lws_strncpy(ev.repo_name, e->repo_name, sizeof(ev.repo_name));
+	lws_strncpy(ev.repo_fetchurl, e->repo_fetchurl,
+		    sizeof(ev.repo_fetchurl));
+	lws_strncpy(ev.repo_weburl, e->repo_weburl, sizeof(ev.repo_weburl));
+	lws_strncpy(ev.ref, e->ref, sizeof(ev.ref));
+	lws_strncpy(ev.hash, e->hash, sizeof(ev.hash));
+	ev.sec = e->sec;
+	ev.adhoc = SAI_ADHOC_CASUAL;
+	sai_uuid16_create(vhd->context, ev.uuid);
+	ev.created = (unsigned long long)lws_now_secs();
+	/*
+	 * Not an open state: it has nothing to build, and there's one of these
+	 * for each scratch branch for good, they mustn't take up the places of
+	 * events with work in the scans for open events, eg, in s-task.c and
+	 * s-plan.c.  sais_event_casual_task() opens it again when it's given a
+	 * task.  It's neither a pass nor a fail to the browser.
+	 */
+	ev.state = SAIES_CANCELLED;
+
+	/*
+	 * Its db too, with no tasks in it: what looks at an event, eg, the
+	 * browser selecting it, or adding casual tasks to it, expects one
+	 */
+	if (sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
+				     vhd->sqlite3_path_lhs, ev.uuid, 1, &pdb)) {
+		lwsl_err("%s: unable to create event db %s\n", __func__,
+			 ev.uuid);
+		return 1;
+	}
+	sai_event_db_close(&vhd->sqlite3_cache, &pdb);
+
+	lws_dll2_owner_clear(&owner);
+	lws_dll2_add_head(&ev.list, &owner);
+	if (lws_struct_sq3_serialize(vhd->server.pdb, lsm_schema_sq3_map_event,
+				     &owner, 0) < 0) {
+		lwsl_err("%s: unable to create event\n", __func__);
+		sai_event_db_delete_database(vhd->sqlite3_path_lhs, ev.uuid);
+		return 1;
+	}
+
+	lwsl_notice("%s: %s %s %s: empty casual event %s\n", __func__,
+		    ev.repo_name, ev.ref, ev.hash, ev.uuid);
+
+	sais_eventchange(vhd->h_ss_websrv, ev.uuid, SAIES_CANCELLED);
+
+	return 0;
 }
 
 sai_db_result_t

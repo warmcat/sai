@@ -36,7 +36,12 @@ The intended workflow for a clone is
 ## Casual tasks
 
  - push the tree you want to test to a scratch branch whose name begins with
-   `_`, eg, `_temp`.  Nothing is built.
+   `_`, eg, `_temp`.  Nothing is built, but an empty ad-hoc event for the push
+   appears under `_temp`, showing the hash it was pushed with, and `_temp`
+   goes to the top of the branch list.  So you can see sai got the push, and
+   which tree casual tasks on `_temp` will be built on.  Only the last push to
+   a scratch branch is kept like that: the empty events of its earlier pushes
+   go, the ones that were given casual tasks stay.
 
  - in the web UI, right-click a task in any event of the project, in the
    tasks pane or the task table, or where a problem was seen in the problems
@@ -50,9 +55,8 @@ The intended workflow for a clone is
    others.
 
  - select `_temp` in the branch list to see them: the casual tasks for one
-   scratch push all go in one ad-hoc event on that branch, made when the
-   first one is asked for.  A push to `_temp` of another tree gets an event of
-   its own when its first casual task is asked for.
+   scratch push all go in its ad-hoc event on that branch.  A push to `_temp`
+   of another tree gets an event of its own.
 
 The task is elaborated from the `.sai.json` the scratch push came with, the
 same way as for a normal push, so if the tree changes the configuration, eg,
@@ -77,9 +81,10 @@ How each request went is shown in the notice bar above the tasks pane.
 
 A branch whose name begins with `_` is treated as scratch: sai-server records
 the push (repo, ref, hash, and the `.sai.json` it came with) in its `pushes`
-table but does not schedule the `.sai.json` for it.  So pushing to `_temp`
-costs nothing on the builders, the ad-hoc dialog can offer "the head of
-`_temp` as last pushed", and casual tasks can be built on it.
+table but does not schedule the `.sai.json` for it, it only makes the push's
+empty casual event.  So pushing to `_temp` costs nothing on the builders, the
+ad-hoc dialog can offer "the head of `_temp` as last pushed", and casual tasks
+can be built on it.
 
 The git hook must still notify sai-server for `_` branches, with their
 `.sai.json`, for this to work: it is sai-server that decides not to CI them.

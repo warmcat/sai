@@ -835,6 +835,9 @@ sais_event_casual_task(struct vhd *vhd, const sai_casualtask_t *ct,
 		       sai_casualresult_t *res);
 
 int
+sais_event_scratch_push(struct vhd *vhd, const sai_event_t *e);
+
+int
 sais_saifile_casual(struct vhd *vhd, const sai_event_t *e, const char *saifile,
 		    size_t len, const char *taskname, const char *platform,
 		    int index_base, int dry);
