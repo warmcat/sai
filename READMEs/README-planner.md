@@ -31,7 +31,7 @@ db, `<sqlite3-path>-build-metrics.sqlite3`, with
 |`stg_bytes`|the job dir's size when it finished|
 |`cotenants`|the most other steps that were running at once on any platform of the same sai-builder while it ran, or -1 from a builder from before this, which couldn't say|
 |`cotenant_parallel`|the most those other steps' `SAI_PARALLEL`s added up to, or -1|
-|`demand`|added by sai-server: what the step counted as on its machine, its `SAI_PARALLEL` if it uses `SAI_PARALLEL`, else 1|
+|`demand`|added by sai-server: what the step counted as on its machine, its `SAI_PARALLEL` if it uses `SAI_PARALLEL`, the cores it was seen using, rounded up, if it runs wide whatever it's given, else 1|
 |`load_x100`|added by sai-server: the mean demand the machine carried while the step ran, x100, or -1 if it couldn't say|
 |`eff_x1000`|added by sai-server: what each unit of the step's demand got of a core, x1000, its work over its wallclock over its demand, for a step known to use `SAI_PARALLEL` and given `SAI_PARALLEL=2` or more; 0 for a row that says nothing about how the machine was shared, a step that doesn't use `SAI_PARALLEL`, a first run, a git step or an idle slice|
 
@@ -92,7 +92,8 @@ has been measured on it, to find out.
 while the step ran, where load is the demand of every step in flight on every
 platform of the machine, counted from the server's own offers and the rows
 that end them, idle slices included.  A step's demand is the `SAI_PARALLEL` it
-was given if it uses `SAI_PARALLEL`, else 1.  For a step known to use
+was given if it uses `SAI_PARALLEL`, the cores it was seen using, rounded up,
+if it runs wide whatever it's given, else 1.  For a step known to use
 `SAI_PARALLEL` and given `SAI_PARALLEL=2` or more, the row says what each unit
 of its demand got of a core, its work over its wallclock over its demand; a
 step that doesn't use `SAI_PARALLEL` says how fast it ran, which is its own
@@ -178,7 +179,15 @@ all of it until its dependency chains run out, a test suite none.  A step seen
 using more than 1.3 cores uses `SAI_PARALLEL`; one given `SAI_PARALLEL=2` or
 more that didn't is fixed, and from then on runs `SAI_PARALLEL=1` and counts
 1, so a step that ignores `SAI_PARALLEL` isn't counted as if it used it.  A
-step never run with `SAI_PARALLEL=2` or more runs the default `SAI_PARALLEL=2`
+step seen using more than 1.3 times the cores its `SAI_PARALLEL` allowed, on
+any row, takes its width from somewhere else, a test suite run with its own
+`ctest -j8`, say: it's wide, and from then on runs `SAI_PARALLEL=1`, which
+makes no difference to it, and counts the most cores it was seen using,
+rounded up, so the load it puts on the machine is the load it's counted at.
+Counted at the `SAI_PARALLEL=1` it was given instead, six such suites were once
+a load of 6 on a machine running dozens of tests at once, whose own deadlines
+were then missed.  It shows as `(runs wide whatever it's given)` in the task's
+log.  A step never run with `SAI_PARALLEL=2` or more runs the default `SAI_PARALLEL=2`
 to find out.  Only rows taken while the step had a fair share of the machine
 count towards this: at a load of no more than twice the machine's capacity in
 units, so each had at least half a core, or, whatever the load, where the step

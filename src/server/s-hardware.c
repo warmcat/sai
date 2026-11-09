@@ -37,7 +37,8 @@
  *
  * The group keeps the machine's load: the demand of every step in flight on any
  * of its platforms, where a step's demand is the SAI_PARALLEL it was given if
- * it scales with it and 1 if it doesn't, see s-planner.c.  Alongside the load
+ * it scales with it, the cores it was seen using if it runs wide whatever it's
+ * given, and 1 if it doesn't use it, see s-planner.c.  Alongside the load
  * runs its integral, demand x microseconds since the server started, so when a
  * step's row lands the mean load the machine carried while it ran is the
  * integral's rise over the step's run divided by the run.  That mean is what

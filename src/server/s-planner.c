@@ -45,10 +45,11 @@
  * lower one did, see sais_plan_curve_recalc().
  *
  * Shares.  A step in flight has a demand, the SAI_PARALLEL it was given if it
- * uses SAI_PARALLEL and 1 if it doesn't, and an appetite, the cores it can use:
- * d x s(d) for one that uses SAI_PARALLEL, where s(d) is how much of each unit
- * of SAI_PARALLEL it turns into work, and the cores it was seen using for one
- * that doesn't.  What the machine delivers at its load is shared in proportion
+ * uses SAI_PARALLEL, the cores it was seen using, rounded up, if it runs wide
+ * whatever it's given, and 1 if it doesn't use it, and an appetite, the cores it
+ * can use: d x s(d) for one that uses SAI_PARALLEL, where s(d) is how much of
+ * each unit of SAI_PARALLEL it turns into work, and the cores it was seen using
+ * for the others.  What the machine delivers at its load is shared in proportion
  * to appetite, as the kernel shares cores among runnable processes, since the
  * appetite is what a step keeps runnable, and no step gets more than its
  * appetite: a git step waiting on the network asks little and leaves the rest
@@ -61,7 +62,14 @@
  * much of each unit of SAI_PARALLEL the step turns into work: a compile near
  * all of it until its dependency chains run out, a test suite none of it.  A
  * step seen using more than one core scales with SAI_PARALLEL; one given 2 or
- * more that didn't is fixed, counts 1 on the machine and runs with 1.
+ * more that didn't is fixed, counts 1 on the machine and runs with 1.  But a
+ * step seen using well over the cores its SAI_PARALLEL allowed, a test suite
+ * that runs its own -j8, say, doesn't take its width from SAI_PARALLEL at all:
+ * it's wide, runs with 1, and counts the most cores it was seen using, so the
+ * load it puts on the machine is the load it's counted at.  Counted at its
+ * SAI_PARALLEL, six such suites given 1 each were once a load of 6 on a machine
+ * really running dozens of tests, and tests with deadlines of their own
+ * missed them.
  *
  * The decision.  Each SAI_PARALLEL the step could start at is tried.  It may
  * start at all only where the machine gets as much done with it on as without,
@@ -151,6 +159,7 @@ enum {
 	SAIS_PLAN_KIND_UNKNOWN,		/* never run with SAI_PARALLEL=2 or more */
 	SAIS_PLAN_KIND_SCALES,		/* scales with SAI_PARALLEL */
 	SAIS_PLAN_KIND_FIXED,		/* doesn't */
+	SAIS_PLAN_KIND_WIDE,		/* uses cores whatever it's given */
 };
 
 /* what the db says about a step on a builder platform */
@@ -165,6 +174,7 @@ struct sais_plan_step {
 	int		max_run;		/* the most it was given, at any load */
 	int		rows;
 	int		kind;
+	char		wide;	/* seen using more cores than it was given */
 };
 
 static int
@@ -1116,6 +1126,16 @@ sais_plan_step_load(struct vhd *vhd, const char *key, const char *sh,
 
 		if (cores > most)
 			most = cores;
+
+		/*
+		 * A step that obeys SAI_PARALLEL can't keep more cores busy
+		 * than it was given; one seen doing it by a clear margin
+		 * takes its width from somewhere else.  Any row shows it,
+		 * since company only ever shows fewer cores.
+		 */
+		if (rows[n].par >= 1 &&
+		    cores > rows[n].par * SAIS_PLAN_SCALES_X1000)
+			st->wide = 1;
 	}
 
 	/* its work is the least cpu it was ever done in */
@@ -1166,7 +1186,9 @@ sais_plan_step_load(struct vhd *vhd, const char *key, const char *sh,
 		st->eff_sum[r] += eff;
 	}
 
-	if (st->cores_x1000 >= SAIS_PLAN_SCALES_X1000)
+	if (st->wide)
+		st->kind = SAIS_PLAN_KIND_WIDE;
+	else if (st->cores_x1000 >= SAIS_PLAN_SCALES_X1000)
 		st->kind = SAIS_PLAN_KIND_SCALES;
 	else if (st->max_parallel >= 2)
 		st->kind = SAIS_PLAN_KIND_FIXED;
@@ -1326,6 +1348,8 @@ sais_plan_kind_name(int kind)
 		return "scales with it";
 	case SAIS_PLAN_KIND_FIXED:
 		return "doesn't use it";
+	case SAIS_PLAN_KIND_WIDE:
+		return "runs wide whatever it's given";
 	default:
 		return "first run";
 	}
@@ -1454,12 +1478,26 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 		return;
 	}
 
-	/* a step that doesn't use SAI_PARALLEL is given 1 and counts 1 */
+	/*
+	 * A step that doesn't use SAI_PARALLEL is given 1 and counts 1.  One
+	 * that runs wide whatever it's given is given 1 too, it makes no
+	 * difference to it, but counts the cores it was seen using, rounded
+	 * up; never more than the machine may carry, or it could never start.
+	 */
 
-	if (st.kind == SAIS_PLAN_KIND_FIXED) {
+	if (st.kind == SAIS_PLAN_KIND_FIXED ||
+	    st.kind == SAIS_PLAN_KIND_WIDE) {
 		task->parallel	= 1;
 		plan->demand	= 1;
 		plan->own	= st.cores_x1000 >= 100 ? st.cores_x1000 : 1000;
+	}
+
+	if (st.kind == SAIS_PLAN_KIND_WIDE) {
+		plan->demand = (st.cores_x1000 + 999) / 1000;
+		if (hw && plan->demand > hw->basis->ceiling)
+			plan->demand = hw->basis->ceiling;
+		if (plan->demand < 1)
+			plan->demand = 1;
 	}
 
 	if (!hw) {
@@ -1548,11 +1586,13 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 		int best_alone = 0;
 
 		for (i = lo; i <= hi; i++) {
-			int d = sais_plan_ladder[i], own, got;
+			int d = st.kind == SAIS_PLAN_KIND_WIDE ? plan->demand :
+					sais_plan_ladder[i], own, got;
 
 			if (load + d > hw->basis->ceiling)
 				break;
-			own = st.kind == SAIS_PLAN_KIND_FIXED ? plan->own :
+			own = st.kind == SAIS_PLAN_KIND_FIXED ||
+			      st.kind == SAIS_PLAN_KIND_WIDE ? plan->own :
 				d * sais_plan_step_scaling(&st, i);
 			got = sais_plan_deliver(hw->basis, d);
 			if (got > own)
@@ -1567,7 +1607,8 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 	}
 
 	for (i = lo; i <= hi; i++) {
-		int d = sais_plan_ladder[i], own, cand, rate = 0, j;
+		int d = st.kind == SAIS_PLAN_KIND_WIDE ? plan->demand :
+				sais_plan_ladder[i], own, cand, rate = 0, j;
 		lws_usec_t wall = 0, proj = 0, sum = 0;
 		struct sais_plan_sharer *v;
 		char better, tie;
@@ -1579,7 +1620,8 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 		fits++;
 
 		/* the cores it can use, x1000 */
-		if (st.kind == SAIS_PLAN_KIND_FIXED)
+		if (st.kind == SAIS_PLAN_KIND_FIXED ||
+		    st.kind == SAIS_PLAN_KIND_WIDE)
 			own = plan->own;
 		else
 			own = d * sais_plan_step_scaling(&st, i);
@@ -1796,7 +1838,8 @@ scored:
 	}
 
 	task->parallel	= sais_plan_ladder[best_r];
-	plan->demand	= task->parallel;
+	if (st.kind != SAIS_PLAN_KIND_WIDE)
+		plan->demand	= task->parallel;
 	plan->own	= best_own;
 	plan->work_us	= st.ref_cpu;
 	plan->wall_us	= best_wall;
@@ -1988,8 +2031,9 @@ sais_planner_row_annotate(struct vhd *vhd, sai_build_metric_t *m)
 
 	/*
 	 * Only a step that uses SAI_PARALLEL, given SAI_PARALLEL=2 or more,
-	 * says how the machine was shared: what it got of its demand is the
-	 * machine's doing.  One that doesn't says how fast it ran, which is its
+	 * or one that runs wide and counts 2 or more for it, says how the
+	 * machine was shared: what it got of its demand is the machine's
+	 * doing.  One that doesn't says how fast it ran, which is its
 	 * own affair, and a step's first run can't tell the two apart.
 	 */
 	if (m->load_x100 < 0 || cores_x1000 < SAIS_PLAN_SCALES_X1000 ||
