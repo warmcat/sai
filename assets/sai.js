@@ -1020,6 +1020,9 @@ function sai_sb_request_branches(project)
 		 "\"project\":" + JSON.stringify(project || "") + "}");
 }
 
+/* sai_event_t .adhoc for a scratch push's casual event */
+const SAI_ADHOC_CASUAL = 2;
+
 function sai_event_hash_display(hash) {
 	if (!hash) return "";
 	return "sai-" + hash.substring(0, 8);
@@ -1432,7 +1435,11 @@ function summarize_build_situation(event_uuid)
 	}
 
 	var text;
-	if (good == total && total > 0)
+	if (!total && ev_obj && ev_obj.e &&
+	    ev_obj.e.adhoc === SAI_ADHOC_CASUAL)
+		/* a scratch push, nothing's been asked to be built on it */
+		text = "Pushed, nothing built";
+	else if (good == total && total > 0)
 		text = "All " + good + " passed";
 	else if (bad == total && total > 0)
 		text = "All " + bad + " failed";
@@ -3745,6 +3752,13 @@ function render_selected_event_tasks(o) {
 			"data-split-key=\"" + SAI_PROB_SPLIT_LS + "\"></div>" +
 		     "<div class=\"tasks-split-problems\" id=\"sai_problems\">" +
 		     "</div></div>";
+	} else if (e.adhoc === SAI_ADHOC_CASUAL) {
+		s += "<div class=\"no-tasks\">" + san(refName) + " was pushed " +
+		     "with this tree.  Nothing is built on a branch whose name " +
+		     "begins with _ until it's asked for: right-click a task " +
+		     "in another event of the project and choose \"CI on " +
+		     san(refName) + " for this\", offered while it's the " +
+		     "scratch branch pushed most recently.</div>";
 	} else {
 		s += "<div class=\"no-tasks\">No tasks for this event</div>";
 	}
@@ -6027,7 +6041,7 @@ function ws_open_sai()
 				 * we can detect a brand-new event arriving in the
 				 * current selection.
 				 */
-				var sb_newest_before = null;
+				var sb_newest_before = null, sb_branches_stale = 0;
 				if (loaded_events && loaded_events.length) {
 					var _tmp = loaded_events.filter(function(o) {
 						if (!o || !o.e || o.e.pruned) return false;
@@ -6065,8 +6079,27 @@ function ws_open_sai()
 							loaded_events[idx] = merged;
 						} else {
 							loaded_events.push(new_ev);
+							/*
+							 * A new event alone, as sent when
+							 * one is made, in the selected
+							 * project on a branch that isn't
+							 * at the top of the list, or
+							 * isn't in it: it's the newest
+							 * now, get the list again.  A
+							 * scratch push has no builds to
+							 * show it was seen, only this.
+							 */
+							if (jso.overview.length === 1 &&
+							    new_ev.e &&
+							    new_ev.e.repo_name === sb_selected_project &&
+							    new_ev.e.state != 7 &&
+							    sb_branches.length &&
+							    sb_branches[0] !== new_ev.e.ref)
+								sb_branches_stale = 1;
 						}
 					});
+					if (sb_branches_stale)
+						sai_sb_request_branches(sb_selected_project);
 					if (jso.overview.length > 1) {
 						/*
 						 * Carry over any full task arrays we already hold for
