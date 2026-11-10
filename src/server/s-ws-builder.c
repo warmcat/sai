@@ -2122,6 +2122,14 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 				}
 
 				/*
+				 * From here on the row exists, and if the
+				 * whole of the artifact doesn't arrive, it's
+				 * deleted again, see sais_artifact_upload_end()
+				 */
+				pss->artifact_rowid = rid;
+				pss->artifact_length = ap->len;
+
+				/*
 				 * Set the blob size on associated row
 				 */
 
@@ -2444,9 +2452,45 @@ afail:
 	sais_pss_drop_why(pss, "artifact upload failed");
 	lwsac_free(&ac);
 	lwsac_free(&pss->a.ac);
-	sai_event_db_close(&vhd->sqlite3_cache, &pss->pdb_artifact);
+	sais_artifact_upload_end(vhd, pss);
 
 	return -1;
+}
+
+/*
+ * An artifact upload connection is over, one way or another.  The row went in
+ * with a zeroblob of the full length before any of the data arrived, so an
+ * upload that ended early would leave a file of the right size with zeros
+ * where the rest should be, served as if it was the artifact.  Delete it
+ * instead, it never arrived.
+ */
+
+void
+sais_artifact_upload_end(struct vhd *vhd, struct pss *pss)
+{
+	char q[96];
+
+	if (pss->blob_artifact) {
+		sqlite3_blob_close(pss->blob_artifact);
+		pss->blob_artifact = NULL;
+	}
+
+	if (pss->pdb_artifact && pss->artifact_rowid &&
+	    pss->artifact_offset < pss->artifact_length) {
+		lwsl_notice("%s: artifact upload ended at %llu of %llu, "
+			    "dropping it\n", __func__,
+			    (unsigned long long)pss->artifact_offset,
+			    (unsigned long long)pss->artifact_length);
+		lws_snprintf(q, sizeof(q), "delete from artifacts where "
+			     "rowid=%llu",
+			     (unsigned long long)pss->artifact_rowid);
+		sai_sqlite3_statement(pss->pdb_artifact, q,
+				      "drop incomplete artifact");
+	}
+	pss->artifact_rowid = 0;
+
+	if (pss->pdb_artifact)
+		sai_event_db_close(&vhd->sqlite3_cache, &pss->pdb_artifact);
 }
 
 /*

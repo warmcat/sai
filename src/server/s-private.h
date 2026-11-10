@@ -276,6 +276,8 @@ struct pss {
 	uint64_t		first_log_timestamp;
 	uint64_t		artifact_offset;
 	uint64_t		artifact_length;
+	/* the artifact's row, deleted if the upload doesn't complete */
+	uint64_t		artifact_rowid;
 
 	unsigned int		spa_failed:1;
 	unsigned int		subsequent:1; /* for individual JSON */
@@ -1033,6 +1035,9 @@ sais_pss_drop_why(struct pss *pss, const char *fmt, ...) LWS_FORMAT(2);
 
 void
 sais_conn_closed_log(struct vhd *vhd, struct pss *pss, struct lws *wsi);
+
+void
+sais_artifact_upload_end(struct vhd *vhd, struct pss *pss);
 
 int
 sais_power_rx(struct vhd *vhd, struct pss *pss, uint8_t *buf,

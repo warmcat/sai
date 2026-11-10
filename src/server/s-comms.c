@@ -836,15 +836,7 @@ s_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 
 		sais_resource_wellknown_remove_pss(&pss->vhd->server, pss);
 
-		if (pss->blob_artifact) {
-			sqlite3_blob_close(pss->blob_artifact);
-			pss->blob_artifact = NULL;
-		}
-
-		if (pss->pdb_artifact) {
-			sai_event_db_close(&pss->vhd->sqlite3_cache, &pss->pdb_artifact);
-			pss->pdb_artifact = NULL;
-		}
+		sais_artifact_upload_end(pss->vhd, pss);
 
 		/*
 		 * Update the sai-webs about the builder removal, so they
