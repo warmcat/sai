@@ -7,23 +7,17 @@
 	#
 	"link-key":	"34c8e17b90d2a6f5c1e8430b76af2915e0d4cbf68a27e19dd5b0f3c6e48a71d2",
 
-	"servers":	[
-		{
-			"url" : "wss://libwebsockets.org:4444/sai/power",
+	# where to keep builder registrations, so builders that are off
+	# are remembered across a restart
+	"database":	"/var/lib/sai-power/power.sqlite3",
 
-			"power_controllers": [
-				{
-					"name": "pc1",
-					"type": "tasmota",
-					"url": "http://10.199.0.240"
-				},
-				{
-					"name": "pc2",
-					"type": "tasmota",
-					"url": "http://10.199.0.241",
-					"depends_on": "pc1"
-				}
-			]
-		}
+	# optional: the interface to send Wake-on-LAN from
+	# "wol-if":	"eth0",
+
+	# the builders aren't listed here: each tells us how its power is
+	# controlled when it registers, from its own conf, see
+	# READMEs/README-sai-power.md
+	"servers":	[
+		{ "url": "wss://libwebsockets.org:4444/sai/power" }
 	]
 }

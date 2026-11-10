@@ -227,7 +227,9 @@ step's finish in that run is how long it will take, and is logged with the
 start, with what the smallest `SAI_PARALLEL` that could start would have taken
 when a bigger one was chosen, and quoted if the builder times the step out
 anyway.  The builder stops a step at its limit, which it tells the server with
-its platforms (`step_timeout_secs`, 30 minutes when it doesn't say): a
+its platforms (`step_timeout_secs`, from `build-timeout-secs` in the
+builder's conf, see "Step timeout" in README.md; 30 minutes when it doesn't
+say): a
 `SAI_PARALLEL` at which the step wouldn't be done in half the limit isn't
 scored, unless the step couldn't manage that even alone, when it's held to the
 limit itself; a step that would overrun the limit alone fails wherever it

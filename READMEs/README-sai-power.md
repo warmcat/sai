@@ -21,56 +21,30 @@ sai-power looks for JSON config at /etc/sai/power/conf.  It looks like this
 ```
 {
 	"perms":	"sai:nobody",
+	"link-key":	"<link-key>",
+	"database":	"/var/lib/sai-power/power.sqlite3",
+	"wol-if":	"eth0",
 
 	"servers":	[
-		{
-			"url" : "wss://libwebsockets.org:4444/sai/builder",
-
-			"platforms": [
-				{
-					"name": "rocky9/x86_64-amd/gcc",
-					"host": "l2",
-					"power-on":	{
-						"type": "wol",
-						"mac": "00:e0:4c:68:01:30"
-					},
-					"power-off":	{
-						"type": "suspend"
-					}
-				},
-				{
-					"name": "rocky9/aarch64-a72a55-rk3588/gcc",
-					"host":	"b32",
-					"power-on":     {
-						"type": "tasmota",
-						"url": "http://10.199.0.240/cm?cmnd=Power%20On"
-					},
-					"power-off":    {
-						"type": "tasmota",
-						"url": "http://10.199.0.240/cm?cmnd=Power%20Off"
-					}
-				},
-				{
-					"name": "ubuntu-noble/riscv64/gcc",
-					"host":	"rv2",
-					"power-on":     {
-						"type": "tasmota",
-						"url": "http://10.199.0.104/cm?cmnd=Power%20On"
-					},
-					"power-off":    {
-						"type": "tasmota",
-						"url": "http://10.199.0.104/cm?cmnd=Power%20Off"
-					}
-				}
-
-			]
-		}
+		{ "url": "wss://libwebsockets.org:4444/sai/power" }
 	]
 }
 ```
 
-It describes one or more sai-server that it should keep tabs on, and for each server,
-a list of builders and how to manage their power.
+Key|Meaning
+---|---
+`perms`|`user:group` to drop privileges to
+`link-key`|The fleet secret, see "Link authentication" in README.md; builders must present it to register
+`database`|sqlite3 file to keep builder registrations in
+`wol-if`|Network interface to send Wake-on-LAN packets from, eg when the machine has several
+`servers`|The sai-servers to keep tabs on, each `{ "url": ... }` of its `/sai/power` endpoint
+
+sai-power's conf doesn't describe the builders.  Each builder tells sai-power
+how its power is controlled when it registers, from its own conf, see
+"Configuration at the builder" below, and sai-power assembles its power
+controllers from that.  Give it a `database`, so it remembers the builders
+across a restart: without one it knows nothing about a builder that is off
+until it has turned it on some other way and it registers again.
 
 Two types of builder power management is supported
 
@@ -100,7 +74,7 @@ able to be managed normally then.
 ## Configuration at the builder
 
 Builders that participate in sai-power management need to point to sai-power
-in ther configuration, for example
+in their configuration, for example
 
 ```
         "host":         "myhostname",
@@ -109,6 +83,27 @@ in ther configuration, for example
 
 The builder's "host" entry is matched to the sai-power configuration to allow
 the builder to request sai power to turn itself off.
+
+The builder also describes its own power control, at the top level of its
+conf, and tells sai-power about it when it registers; it's the only place
+sai-power learns it from:
+
+```
+	"power_controller":	"pc1",
+	"power-on":	{ "type": "tasmota", "url": "http://10.199.0.240/cm?cmnd=Power%20On" },
+	"power-off":	{ "type": "tasmota", "url": "http://10.199.0.240/cm?cmnd=Power%20Off" },
+	"power-monitor":	{ "url": "http://10.199.0.240/?m=1" },
+```
+
+`power_controller` names the power controller the machine is behind, eg its
+smartplug; builders sharing one, such as two sai-builders on one machine, give
+the same name.  Without it the builder registers on a controller called
+`unknown`.  `power-on` takes `type`, `url` and
+`mac` (for `"type": "wol"`), `power-off` takes `type` and `url`, and
+`power-off` `"type": "suspend"` has the builder suspend itself when idle.
+`power-monitor` `url` is the Tasmota sensor page (`/?m=1`) sai-power polls
+for the plug's power and voltage readings.  A builder in a VM spawned by
+sai-virt ignores these, see README-sai-virt.md.
 
 ## Builder power control manually
 

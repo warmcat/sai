@@ -541,6 +541,77 @@ It means things can only be built in the context of the main OS, but since OSX
 doesn't have different distros, which is the main use of the Linux overlayfs
 feature, it's still okay.
 
+## Builder configuration
+
+sai-builder reads its JSON configuration from `/etc/sai/builder/conf`, or
+`C:\ProgramData\sai\builder\conf` on Windows; on other platforms `-c <dir>`
+gives a different directory to find `conf` in.  `#` starts a comment to the end
+of the line.  `etc-sai-EXAMPLE/builder/conf` is an annotated example.  The conf
+is only read when sai-builder starts, so restart it after changing it.
+
+Keys at the top level apply to the whole builder, ie, every platform it offers:
+
+Key|Default|Meaning
+---|---|---
+`home`|(required)|The build user's home, eg `/home/sai`; git mirrors, job dirs and pools live below it, see "build filesystem layout"
+`perms`|(none)|`user:group` to drop privileges to, eg `sai:nogroup`
+`host`|(required)|This builder's name, as sai-server, sai-web and sai-power know it
+`hardware`|`host`|Name of the machine, when it's shared with another sai-builder, see "Builder hardware"
+`link-key`|(required)|The fleet secret, see "Link authentication"
+`build-timeout-secs`|1800|How long one step may run before the builder kills it, see "Step timeout"
+`sai-power`|(none)|URL of the sai-power to coordinate power-off with, see READMEs/README-sai-power.md
+`power_controller`|(none)|The sai-power power controller this machine is behind, see READMEs/README-sai-power.md
+`power-on`|(none)|`{ "type", "url", "mac" }`, how sai-power turns this machine on, told to it at registration
+`power-off`|(none)|`{ "type", "url" }`; `"type": "suspend"` makes the builder suspend itself when idle
+`power-monitor`|(none)|`{ "url" }`, the Tasmota sensor page (`/?m=1`) sai-power polls for this machine's power readings
+`metrics_uri`, `metrics_path`, `metrics_secret`|(none)|With all three, and lws built with `-DLWS_WITH_SYS_METRICS=1`, openmetrics are proxied to that ws server uri and path, using the secret
+`rebuild_script_user`, `rebuild_script_root`|(none)|Shell commands to update and reinstall sai; the first runs as the `perms` user, and only if it succeeds the second runs as root (on Windows, both run as the builder service).  They run when sai-server sends the builder a rebuild request; sai-web doesn't offer one at the moment
+`platforms`|(required)|The platforms this builder offers, see below
+
+A builder in a VM that `sai-virt` spawned ignores `power-on` and `power-off`,
+see READMEs/README-sai-virt.md.
+
+Each entry in `platforms` takes:
+
+Key|Default|Meaning
+---|---|---
+`name`|(required)|The platform name, see READMEs/README-platform-naming.md
+`servers`|(required)|Array of sai-server builder URLs, eg `wss://libwebsockets.org:4444/sai/builder`; the first platform's first server also receives the builder's fleet logs, see READMEs/README-logs.md
+`instances` (or `job-limit`)|6|At most how many tasks of this platform run at once, see "Builder instances"
+`env`|(none)|Additions to the environment the builds see, see READMEs/README-builder-env.md
+`idle`|(none)|Running idle tasks, eg fuzzing, when there's no real work, see READMEs/README-idle.md
+
+### Step timeout ("build-timeout-secs")
+
+Each step of a task, eg, a cmake, make or ctest line in `.sai.json`, is
+killed if it runs longer than `build-timeout-secs`, 30 minutes if the conf
+doesn't give it.  If the planner sees the step was starved by the load it
+put beside it, it says so in the task log, learns from it and runs the task
+again; otherwise the task log says `builder <name> timed the step out, failing
+the task`.  The same limit applies to the shells sai-web can open on the
+builder.  An idle task's step is held to its slice, plus a
+little grace, when that's shorter.
+
+A slow machine, or one that is often heavily loaded, such as a small riscv64
+SBC, may need longer.  At the top level of its conf:
+
+```
+	"build-timeout-secs":	3600,
+```
+
+It's the same for every platform the builder offers; there is no
+per-platform timeout.
+
+Nothing needs changing on sai-server: the builder tells it its limit along
+with its platforms, as `step_timeout_secs`, and the planner works to that.
+The planner won't start a step at a `SAI_PARALLEL` at which it expects the
+step to take more than half the limit, nor start something that would push a
+running step past three quarters of its limit; so a longer limit also lets it
+put more work on the machine at once.  Lower the platform's `instances` if
+that's more than you want, see "How much to run at once" in
+READMEs/README-planner.md.  The server only uses its own 30 minutes for a
+builder that doesn't report a limit, eg, an older sai-builder.
+
 ## Builder instances
 
 The config JSON for sai-builder can specify the number of build instances for
