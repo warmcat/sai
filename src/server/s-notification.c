@@ -94,6 +94,7 @@ static const char * const saifile_paths[] = {
 	"configurations.*.task_log_limit",
 	"configurations.*.idle",
 	"configurations.*.pool",
+	"configurations.*.after",
 	"configurations.*",
 };
 
@@ -114,6 +115,7 @@ enum enum_saifile_paths {
 	LEJPNSAIF_CONFIGURATIONS_TASK_LOG_LIMIT,
 	LEJPNSAIF_CONFIGURATIONS_IDLE,
 	LEJPNSAIF_CONFIGURATIONS_POOL,
+	LEJPNSAIF_CONFIGURATIONS_AFTER,
 	LEJPNSAIF_CONFIGURATIONS_NAME,
 };
 
@@ -396,6 +398,8 @@ sai_saifile_lejp_cb(struct lejp_ctx *ctx, char reason)
 		sn->explicit_platforms[0]	= '\0';
 		sn->idle_lanes			= 0;
 		sn->t.pool[0]			= '\0';
+		sn->t.after_name[0]		= '\0';
+		sn->t.after_uuid[0]		= '\0';
 		return 0;
 	}
 
@@ -418,6 +422,18 @@ sai_saifile_lejp_cb(struct lejp_ctx *ctx, char reason)
 
 				return 0;
 			}
+			sn->idle_lanes = 0;
+		}
+
+		if (sn->t.after_name[0] && sn->idle_lanes) {
+			/*
+			 * An idle lane has nothing to wait for or fetch, it
+			 * would just run without what it's meant to work on
+			 */
+			if (!pss->dry)
+				lwsl_notice("%s: %s runs after %s, so it gets "
+					    "no idle lanes\n", __func__,
+					    sn->t.taskname, sn->t.after_name);
 			sn->idle_lanes = 0;
 		}
 
@@ -535,10 +551,19 @@ sai_saifile_lejp_cb(struct lejp_ctx *ctx, char reason)
 			 * in the event-specific database
 			 */
 			pss->sn.t.idle = 0;
-			if (sais_task_insert(pss->vhd->context,
+			/*
+			 * A task that runs after another starts out gated,
+			 * which task it's gated on is worked out once all the
+			 * configurations are in, see sais_task_gates_resolve()
+			 */
+			pss->sn.t.state = sn->t.after_name[0] ? SAIES_GATED :
+								SAIES_WAITING;
+			n = sais_task_insert(pss->vhd->context,
 					     pdb, &pss->sn.e, &pss->sn.t,
 					     sn->task_index_base +
-						sn->event_task_index++) < 0)
+						sn->event_task_index++);
+			pss->sn.t.state = SAIES_WAITING;
+			if (n < 0)
 				goto insert_fail;
 			sn->matched++;
 
@@ -765,6 +790,22 @@ insert_fail:
 		    !sai_pool_name_ok(sn->t.pool)) {
 			lwsl_notice("%s: rejecting pool name '%s'\n",
 				    __func__, sn->t.pool);
+			return -1;
+		}
+		break;
+
+	case LEJPNSAIF_CONFIGURATIONS_AFTER:
+		/*
+		 * The name of the configuration whose task this one runs
+		 * after.  It's only ever compared with other configuration
+		 * names, but it's shown in the browser, so keep it plain.
+		 */
+		lws_strncpy(sn->t.after_name, ctx->buf,
+			    sizeof(sn->t.after_name));
+		if (ctx->npos >= sizeof(sn->t.after_name) ||
+		    sai_str_has_shell_metachars(sn->t.after_name)) {
+			lwsl_notice("%s: rejecting after '%s'\n",
+				    __func__, sn->t.after_name);
 			return -1;
 		}
 		break;
@@ -1238,6 +1279,14 @@ sai_notification_file_upload_cb(void *data, const char *name,
 
 		free(pss->sn.saifile);
 		pss->sn.saifile = NULL;
+
+		/*
+		 * Now all the configurations' tasks are in, find which task
+		 * each one that runs after another is gated on
+		 */
+		if (sais_task_gates_resolve(pss->vhd, pss->sn.e.uuid) < 0)
+			lwsl_warn("%s: unable to resolve gated tasks\n",
+				  __func__);
 
 		lwsl_notice("%s: notification inserted into db\n", __func__);
 

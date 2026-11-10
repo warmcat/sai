@@ -110,6 +110,50 @@ Anyone who can see the task can download its artifacts, so don't make
 anything an artifact that shouldn't be public, eg, the reports about what a
 fuzzer found (see [README-findings.md](README-findings.md) for those).
 
+#### after
+
+A configuration can run after another one, eg, to test on windows what a
+linux task cross-built for it.  The build steps come from the platform as
+usual, so the tests want a platform of their own, which the windows builder
+offers as well as any it builds on:
+
+```
+	"platforms": {
+		...
+		"w11/x86_64-amd/mingw64-test": {
+			"default": false,
+			"build": [
+				"cd /d %SAI_INPUTS_DIR% && for %%f in (*.zip) do tar -xf %%f",
+				...
+			]
+		}
+	},
+
+	"configurations": {
+		...
+		"mingw64-test": {
+			"after":	"mingw64-cross",
+			"platforms":	"none, w11/x86_64-amd/mingw64-test"
+		}
+	}
+```
+
+Its tasks are created with the event like any other, but they're "gated": they
+aren't offered to builders until the task of the configuration they name has
+succeeded.  If that task fails or is cancelled, they're cancelled too, and say
+why in their log.  If it's built again, they wait for it again, and if they
+had already run, they run again after it.
+
+The configuration named has to have a task in the event on just one platform,
+so it's clear which task to wait for, and it can't run after anything itself.
+Otherwise the configuration that runs after it can never run, and has no tasks
+in the event, eg, when the one it names is restricted to other branches.  It
+doesn't get any idle tasks.
+
+A casual task (see [README-adhoc-builds.md](README-adhoc-builds.md)) of a
+configuration that runs after another needs a casual task of that one queued
+on the branch first.
+
 #### idle
 
 A configuration can also ask for idle tasks, eg for long-running fuzzing, with

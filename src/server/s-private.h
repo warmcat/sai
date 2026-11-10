@@ -698,6 +698,21 @@ sais_set_task_state(struct vhd *vhd, const char *task_uuid, sai_event_state_t st
 int
 sais_task_pause(struct vhd *vhd, const char *task_uuid);
 
+/* gated tasks, see s-gate.c */
+
+sai_event_state_t
+sais_task_gate_state(sqlite3 *pdb, const char *task_uuid, char *after_name,
+		     size_t after_name_len);
+
+void
+sais_task_gate_release(struct vhd *vhd, const char *task_uuid);
+
+void
+sais_task_gate_reset_after(struct vhd *vhd, const char *task_uuid, int fresh);
+
+int
+sais_task_gates_resolve(struct vhd *vhd, const char *event_uuid);
+
 int
 sais_bind_task_to_builder(struct vhd *vhd, const char *builder_name,
 			  const char *builder_uuid, const char *task_uuid);

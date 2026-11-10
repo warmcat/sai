@@ -296,6 +296,8 @@ const lws_struct_map_t lsm_task[] = {
 	LSM_SIGNED	(sai_task_t, run,		"run"),
 	LSM_SIGNED	(sai_task_t, idle,		"idle"),
 	LSM_CARRAY	(sai_task_t, pool,		"pool"),
+	LSM_CARRAY	(sai_task_t, after_name,	"after_name"),
+	LSM_CARRAY	(sai_task_t, after_uuid,	"after_uuid"),
 	LSM_SIGNED	(sai_task_t, overran,		"overran"),
 	LSM_SIGNED	(sai_task_t, lost,		"lost"),
 	LSM_UNSIGNED	(sai_task_t, occupied_until,	"occupied_until"),

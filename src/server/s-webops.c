@@ -822,6 +822,20 @@ sais_event_casual_task(struct vhd *vhd, const sai_casualtask_t *ct,
 		goto bail;
 	}
 
+	/*
+	 * If its configuration runs after another, the casual event needs a
+	 * task of that one for it to run after: otherwise it's removed again
+	 */
+	if (sais_task_gates_resolve(vhd, ev.uuid) > 0) {
+		lws_snprintf(res->msg, sizeof(res->msg),
+			     "%s runs after another configuration, which has "
+			     "to be queued on %s first", taskname, branch);
+		if (!has_event)
+			/* nothing's in it, don't leave it lying around */
+			sais_event_delete(vhd, ev.uuid);
+		goto bail;
+	}
+
 	lws_strncpy(res->event_uuid, ev.uuid, sizeof(res->event_uuid));
 
 	if (!sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,

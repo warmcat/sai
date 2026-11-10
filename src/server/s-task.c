@@ -1150,9 +1150,11 @@ sais_create_and_offer_task_step(struct vhd *vhd, const char *task_uuid)
 	case SAIES_CANCELLED:
 	case SAIES_DELETED:
 	case SAIES_PAUSED:
+	case SAIES_GATED:
 		/*
 		 * Its latest run isn't going anywhere, whatever build_step
-		 * says.  Nothing is in flight for it any more, either.
+		 * says, or not yet, since what it runs after hasn't
+		 * succeeded.  Nothing is in flight for it any more, either.
 		 */
 		lwsl_notice("%s: not offering %s in state %d\n", __func__,
 			    task_uuid, task_template->state);

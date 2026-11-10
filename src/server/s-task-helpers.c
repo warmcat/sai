@@ -191,10 +191,11 @@ int
 sais_set_task_state(struct vhd *vhd, const char *task_uuid,
 		    sai_event_state_t state, uint64_t started, uint64_t duration)
 {
-	char update[512], esc1[96], esc2[96], esc3[32], esc4[32], event_uuid[33];
-	sai_event_state_t oes, sta, task_ostate;
+	char update[512], esc1[96], esc2[96], esc3[32], esc4[32], event_uuid[33],
+	     after_name[96];
+	sai_event_state_t oes, sta, task_ostate, asked = state;
 	unsigned int count = 0, count_good = 0, count_bad = 0;
-	int idle = 0;
+	int idle = 0, gate_cancelled = 0, gate_release = 0;
 	uint64_t started_orig = started;
 	struct lwsac *ac = NULL;
 	sai_event_t *e = NULL;
@@ -264,6 +265,17 @@ sais_set_task_state(struct vhd *vhd, const char *task_uuid,
 	     state == SAIES_CANCELLED || state == SAIES_SUCCESS))
 		state = SAIES_PAUSED;
 
+	/*
+	 * A task that runs after another only waits to be built once that
+	 * one succeeded, whatever asked for it to wait, see s-gate.c
+	 */
+	after_name[0] = '\0';
+	if (state == SAIES_WAITING && !idle) {
+		state = sais_task_gate_state((sqlite3 *)e->pdb, task_uuid,
+					     after_name, sizeof(after_name));
+		gate_cancelled = state == SAIES_CANCELLED;
+	}
+
 	if (started) {
 		if (started == 1)
 			lws_snprintf(esc3, sizeof(esc3), ",started=0,started_us=0");
@@ -288,7 +300,7 @@ sais_set_task_state(struct vhd *vhd, const char *task_uuid,
 	 */
 	lws_snprintf(update, sizeof(update),
 		"update tasks set state=%d%s%s%s%s where uuid='%s' and run=(select max(run) from tasks where uuid='%s')", state,
-		esc3, esc4, state == SAIES_WAITING && started_orig == 1 ?
+		esc3, esc4, asked == SAIES_WAITING && started_orig == 1 ?
 						",build_step=0" : "",
 		state == SAIES_SUCCESS || state == SAIES_FAIL ||
 		state == SAIES_CANCELLED ? ",occupied_until=0" : "",
@@ -339,6 +351,10 @@ sais_set_task_state(struct vhd *vhd, const char *task_uuid,
 						      task_uuid);
 			goto done;
 		}
+
+		/* whatever runs after it can go ahead, or never will */
+		gate_release = state == SAIES_SUCCESS || state == SAIES_FAIL ||
+			       state == SAIES_CANCELLED;
 
 		/* this try ended, see what went wrong in it, see s-problems.c */
 		if (state == SAIES_SUCCESS || state == SAIES_FAIL) {
@@ -435,7 +451,12 @@ done:
 	sai_event_db_close(&vhd->sqlite3_cache, (sqlite3 **)&e->pdb);
 	lwsac_free(&ac);
 
+	if (gate_cancelled && state != task_ostate)
+		sais_task_logf(vhd, task_uuid, "Not run, since %s, which it "
+			       "runs after, didn't succeed", after_name);
 
+	if (gate_release)
+		sais_task_gate_release(vhd, task_uuid);
 
 	return 0;
 
@@ -726,6 +747,10 @@ sais_task_clear_build_and_logs(struct vhd *vhd, const char *task_uuid, int from_
 
 	sais_task_stop_on_builders(vhd, task_uuid, 0);
 
+	if (!from_rejection)
+		/* what ran after its last run has to run after this one */
+		sais_task_gate_reset_after(vhd, task_uuid, 0);
+
 	/*
 	 * Reassess now if there's a builder we can match to a pending task,
 	 * but not if we are being reset due to a rejection... that would
@@ -791,6 +816,9 @@ sais_task_remove_all_tries(struct vhd *vhd, const char *task_uuid)
 	sai_event_db_close(&vhd->sqlite3_cache, &pdb);
 
 	sais_set_task_state(vhd, task_uuid, SAIES_WAITING, 0, 0);
+
+	/* and what ran after it starts again from scratch too */
+	sais_task_gate_reset_after(vhd, task_uuid, 1);
 
 	lwsl_notice("%s: scheduling sul_central to find a new task\n", __func__);
 	lws_sul_schedule(vhd->context, 0, &vhd->sul_central, sais_central_cb, 1);
@@ -868,6 +896,12 @@ sais_task_rebuild_last_step(struct vhd *vhd, const char *task_uuid)
 	/* past the first step, it goes on in the builder's job dir */
 	sais_task_stop_on_builders(vhd, task_uuid,
 				   new_step > 0 ? SAIS_STOP_RESUME : 0);
+
+	/*
+	 * What ran after it, or was cancelled since it failed, has to run
+	 * after however it comes out this time
+	 */
+	sais_task_gate_reset_after(vhd, task_uuid, 0);
 
 	lwsl_err("%s: scheduling sul_central to find a new task\n", __func__);
 	lws_sul_schedule(vhd->context, 0, &vhd->sul_central, sais_central_cb, 1);

@@ -165,6 +165,13 @@ sai_event_db_ensure_open(struct lws_context *cx, lws_dll2_owner_t *sqlite3_cache
 		/* default 0: older runs only have started, in seconds */
 		sqlite3_exec(*ppdb, "ALTER TABLE tasks ADD COLUMN started_us integer default 0;", NULL, NULL, &err);
 		if (err) sqlite3_free(err);
+		err = NULL;
+		/* older tasks run after nothing */
+		sqlite3_exec(*ppdb, "ALTER TABLE tasks ADD COLUMN after_name varchar;", NULL, NULL, &err);
+		if (err) sqlite3_free(err);
+		err = NULL;
+		sqlite3_exec(*ppdb, "ALTER TABLE tasks ADD COLUMN after_uuid varchar;", NULL, NULL, &err);
+		if (err) sqlite3_free(err);
 	}
 
 	sai_sqlite3_statement(*ppdb, "CREATE UNIQUE INDEX IF NOT EXISTS idx_task_uuid ON tasks(uuid, run);", "create task index");

@@ -112,6 +112,11 @@ typedef enum {
 	 * failure, the lane just rests until the next slice.
 	 */
 	SAIES_YIELDED				= 11,
+	/*
+	 * A task whose configuration runs "after" another: it isn't offered
+	 * to builders until that task has succeeded, see README-sai-json.md
+	 */
+	SAIES_GATED				= 12,
 } sai_event_state_t;
 
 enum {
@@ -322,6 +327,14 @@ typedef struct {
 	 * server while the task runs.  See READMEs/README-pool.md.
 	 */
 	char				pool[33];
+	/*
+	 * The configuration this task's runs "after", if any: it is gated
+	 * until that configuration's task succeeds, then its builder fetches
+	 * that task's artifacts before it starts.  after_uuid is that task,
+	 * once it's known, see sais_task_gates_resolve().
+	 */
+	char				after_name[96];
+	char				after_uuid[65];
 	/*
 	 * Nonzero for an idle task's run that the builder had to stop
 	 * because it ran past the end of its slice, so admins can see the
@@ -1338,7 +1351,7 @@ extern const lws_struct_map_t
 	lsm_schema_map_ta[1],
 	lsm_schema_map_plat_simple[1],
 	lsm_event[16],
-	lsm_task[38],
+	lsm_task[40],
 	lsm_log[9],
 	lsm_artifact[9],
 	lsm_plat_list[1],

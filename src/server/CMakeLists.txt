@@ -17,6 +17,7 @@ set(SRCS
 	s-hardware.c
 	s-idle.c
 	s-pool.c
+	s-gate.c
 	s-findings.c
 	s-problems.c
 	s-central.c
