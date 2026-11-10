@@ -176,7 +176,17 @@ Arg|Meaning
 `sources` are the sources active in the window.  Lines come in UTC order.  `l`
 is the line's `LLL_` bit: 1 err, 2 warn, 4 notice, 8 info, 16 debug, 1024
 user.  An answer stops at `limit` lines or 8MiB, with `truncated` true and the
-`next` to ask for the rest with.
+`next` to ask for the rest with, and `why` saying which: `limit` or `size`.
+
+It also stops after about 1.5s of looking, `why` being `time`, since sai-web
+answers on the same thread as everything else it serves: a long window with a
+`grep` that hardly matches has to look at every line in it, and that once
+took minutes, with nothing else served meanwhile.  Such an answer may have no
+lines at all, but its `next` always goes on from further along the window
+than the query started.  The window is looked at a slice at a time, so the
+time it takes is spread over the asks.  `scripts/sai-logs.py` follows `next`
+itself while `why` is `time`, until it has the `limit` asked for.  If an
+answer gets nowhere at all in 5s, it's 503.
 
 A `hash` sai-server has never seen a line about is 404, unless `from` is given.
 

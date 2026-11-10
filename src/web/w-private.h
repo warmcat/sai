@@ -289,6 +289,8 @@ struct vhd {
 
 	/* fleet logs, see w-fleetlog.c */
 	sqlite3				*pdb_fleetlog; /* read-only */
+	/* statements on it are interrupted past this, see w-fleetlog.c */
+	lws_usec_t			fleetlog_deadline;
 	const char			*fleetlog_service; /* pvo, the grant */
 	const char			*fleetlog_db; /* pvo, or NULL */
 };

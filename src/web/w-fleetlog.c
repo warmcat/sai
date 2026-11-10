@@ -53,6 +53,23 @@
 /* the grant lws-login judges fleet log queries by, unless the pvo says */
 #define SAIW_FLEETLOG_SERVICE_DEF	"sai-logs"
 
+/*
+ * Everything we do here is synchronous on sai-web's event loop, and a query
+ * over a long window, eg with a grep= that hardly matches, looks at every
+ * line in it: days of the fleet's lines took minutes, and nothing else sai-web
+ * serves got a look in meanwhile.  So the lines are walked a slice of the
+ * window at a time, and an answer stops after SAIW_FLEETLOG_BUDGET_US of it,
+ * truncated with the next to go on from, even if it found nothing yet.  No
+ * statement on the db may run past SAIW_FLEETLOG_HARD_US of an answer at all.
+ */
+#define SAIW_FLEETLOG_BUDGET_US		(1500ll * 1000ll)
+#define SAIW_FLEETLOG_HARD_US		(5ll * LWS_US_PER_SEC)
+/* the first slice, after that each is sized from how long the last took */
+#define SAIW_FLEETLOG_SLICE0_US		(10ll * LWS_US_PER_SEC)
+#define SAIW_FLEETLOG_SLICE_MIN_US	(1ll * LWS_US_PER_SEC)
+/* sqlite VM steps between looks at the time */
+#define SAIW_FLEETLOG_PROGRESS_OPS	1000
+
 enum {
 	SAIW_FLV_WINDOW,
 	SAIW_FLV_FOCUSED,
@@ -386,10 +403,24 @@ saiw_fleetlog_allowed(struct vhd *vhd, struct lws *wsi)
 	return 1;
 }
 
+/* sqlite asks this every SAIW_FLEETLOG_PROGRESS_OPS, nonzero interrupts */
+
+static int
+saiw_fleetlog_progress(void *arg)
+{
+	struct vhd *vhd = (struct vhd *)arg;
+
+	return vhd->fleetlog_deadline &&
+	       lws_now_usecs() > vhd->fleetlog_deadline;
+}
+
 static int
 saiw_fleetlog_db(struct vhd *vhd)
 {
 	char path[256];
+
+	/* whatever this answer does with the db, it's bounded */
+	vhd->fleetlog_deadline = lws_now_usecs() + SAIW_FLEETLOG_HARD_US;
 
 	if (vhd->pdb_fleetlog)
 		return 0;
@@ -412,6 +443,8 @@ saiw_fleetlog_db(struct vhd *vhd)
 	}
 
 	sqlite3_busy_timeout(vhd->pdb_fleetlog, SAI_SQLITE3_BUSY_TIMEOUT_MS);
+	sqlite3_progress_handler(vhd->pdb_fleetlog, SAIW_FLEETLOG_PROGRESS_OPS,
+				 saiw_fleetlog_progress, vhd);
 
 	return 0;
 }
@@ -1331,7 +1364,7 @@ saiw_fleetlog_http(struct vhd *vhd, struct pss *pss, struct lws *wsi,
 	uint64_t from = 0, to = 0, after_t = 0;
 	int64_t after_id = 0;
 	int view, nsrc = 0, limit = SAIW_FLEETLOG_LIMIT_DEF, lvlmask = 0, n,
-	    lines = 0, truncated = 0, has_hash, has_from, has_to, has_after,
+	    lines = 0, has_hash, has_from, has_to, has_after,
 	    known = 0;
 	saiw_fl_out_t o;
 	saiw_fl_build_t b;
@@ -1517,7 +1550,11 @@ saiw_fleetlog_http(struct vhd *vhd, struct pss *pss, struct lws *wsi,
 	}
 	out_printf(&o, "],\"lines\":[");
 
-	/* the lines */
+	/*
+	 * The lines.  The window's ends are the first two ?s, and the LIMIT the
+	 * last: each slice rebinds them for its part of the window and what's
+	 * left of the limit.
+	 */
 
 	memset(&q, 0, sizeof(q));
 	q.p = q.sql;
@@ -1591,52 +1628,148 @@ saiw_fleetlog_http(struct vhd *vhd, struct pss *pss, struct lws *wsi,
 	}
 
 	{
+		lws_usec_t t0 = lws_now_usecs(), ts, took,
+			   w = SAIW_FLEETLOG_SLICE0_US;
 		int64_t last_t = 0, last_id = 0;
-		const char *g;
+		uint64_t s, e, done = 0;
+		int r, sliced = 0;
+		const char *why = NULL, *g;
 		char gh[9];
 		int gr;
 
-		while (sqlite3_step(sm) == SQLITE_ROW) {
-			if (lines == limit ||
-			    o.total + o.len > SAIW_FLEETLOG_BODY_MAX) {
-				truncated = 1;
+		/* nothing before what was asked to go on after is wanted */
+		s = has_after && after_t > from ? after_t : from;
+
+		while (s <= to) {
+			e = to - s < (uint64_t)w ? to : s + (uint64_t)w - 1;
+
+			/*
+			 * The first slice may take as long as anything may, so
+			 * an answer always gets somewhere; after that, the
+			 * budget's what's left of it
+			 */
+			if (sliced)
+				vhd->fleetlog_deadline = t0 +
+							SAIW_FLEETLOG_BUDGET_US;
+
+			sqlite3_reset(sm);
+			sqlite3_bind_int64(sm, 1, (sqlite3_int64)s);
+			sqlite3_bind_int64(sm, 2, (sqlite3_int64)e);
+			sqlite3_bind_int64(sm, q.count, limit - lines + 1);
+
+			ts = lws_now_usecs();
+			while ((r = sqlite3_step(sm)) == SQLITE_ROW) {
+				if (lines == limit) {
+					why = "limit";
+					break;
+				}
+				if (o.total + o.len > SAIW_FLEETLOG_BODY_MAX) {
+					why = "size";
+					break;
+				}
+
+				last_id = sqlite3_column_int64(sm, 0);
+				last_t = sqlite3_column_int64(sm, 1);
+
+				out_printf(&o, "%s{\"t\":", lines++ ? "," : "");
+				out_time(&o, (uint64_t)last_t);
+				out_printf(&o, ",\"src\":%lld,\"seq\":",
+					   (long long)sqlite3_column_int64(sm, 2));
+				if (sqlite3_column_type(sm, 3) == SQLITE_NULL)
+					out_printf(&o, "null");
+				else
+					out_printf(&o, "%lld", (long long)
+						   sqlite3_column_int64(sm, 3));
+				/* its build and run, from its tag */
+				g = (const char *)sqlite3_column_text(sm, 5);
+				if (!g || saicom_fleetlog_split_tag(g, gh, &gr))
+					gh[0] = '\0';
+				out_printf(&o, ",\"l\":%d,\"h\":",
+					   sqlite3_column_int(sm, 4));
+				out_str(&o, gh[0] ? gh : NULL);
+				out_printf(&o, ",\"r\":");
+				if (!gh[0] || gr < 0)
+					out_printf(&o, "null");
+				else
+					out_printf(&o, "%d", gr);
+				out_printf(&o, ",\"x\":");
+				out_str(&o, (const char *)
+						sqlite3_column_text(sm, 6));
+				out_printf(&o, "}");
+			}
+
+			if (why)
+				break;
+
+			if (r == SQLITE_INTERRUPT) {
+				/*
+				 * Out of time partway through the slice.  What
+				 * it gave us is the start of its answer, in
+				 * order, so we go on after that; having got
+				 * nowhere at all in the time anything may take,
+				 * there's no next to give.
+				 */
+				if (!sliced && !lines) {
+					sqlite3_finalize(sm);
+					lws_buflist_destroy_all_segments(
+							&pss->fleetlog_tx);
+					return HTTP_STATUS_SERVICE_UNAVAILABLE;
+				}
+				why = "time";
 				break;
 			}
 
-			last_id = sqlite3_column_int64(sm, 0);
-			last_t = sqlite3_column_int64(sm, 1);
+			if (r != SQLITE_DONE) {
+				lwsl_err("%s: %s\n", __func__,
+					 sqlite3_errmsg(vhd->pdb_fleetlog));
+				sqlite3_finalize(sm);
+				lws_buflist_destroy_all_segments(&pss->fleetlog_tx);
+				return HTTP_STATUS_INTERNAL_SERVER_ERROR;
+			}
 
-			out_printf(&o, "%s{\"t\":", lines++ ? "," : "");
-			out_time(&o, (uint64_t)last_t);
-			out_printf(&o, ",\"src\":%lld,\"seq\":",
-				   (long long)sqlite3_column_int64(sm, 2));
-			if (sqlite3_column_type(sm, 3) == SQLITE_NULL)
-				out_printf(&o, "null");
-			else
-				out_printf(&o, "%lld", (long long)
-					   sqlite3_column_int64(sm, 3));
-			/* its build and run, from its tag */
-			g = (const char *)sqlite3_column_text(sm, 5);
-			if (!g || saicom_fleetlog_split_tag(g, gh, &gr))
-				gh[0] = '\0';
-			out_printf(&o, ",\"l\":%d,\"h\":",
-				   sqlite3_column_int(sm, 4));
-			out_str(&o, gh[0] ? gh : NULL);
-			out_printf(&o, ",\"r\":");
-			if (!gh[0] || gr < 0)
-				out_printf(&o, "null");
-			else
-				out_printf(&o, "%d", gr);
-			out_printf(&o, ",\"x\":");
-			out_str(&o, (const char *)sqlite3_column_text(sm, 6));
-			out_printf(&o, "}");
+			/* the slice is done, all of it up to e is told */
+			done = e;
+			sliced = 1;
+			if (e == to)
+				break;
+			s = e + 1;
+
+			if (lws_now_usecs() - t0 >= SAIW_FLEETLOG_BUDGET_US) {
+				why = "time";
+				break;
+			}
+
+			/* aim the next slice at an eighth of the budget */
+			took = lws_now_usecs() - ts;
+			if (took < SAIW_FLEETLOG_BUDGET_US / 16)
+				w *= 2;
+			else if (took > SAIW_FLEETLOG_BUDGET_US / 8)
+				w /= 2;
+			if (w < SAIW_FLEETLOG_SLICE_MIN_US)
+				w = SAIW_FLEETLOG_SLICE_MIN_US;
 		}
 		sqlite3_finalize(sm);
 
-		out_printf(&o, "],\"truncated\":%s", truncated ? "true" : "false");
-		if (truncated)
-			out_printf(&o, ",\"next\":\"%lld:%lld\"",
-				   (long long)last_t, (long long)last_id);
+		/* the rest of what we do has the time anything may take */
+		vhd->fleetlog_deadline = t0 + SAIW_FLEETLOG_HARD_US;
+
+		out_printf(&o, "],\"truncated\":%s", why ? "true" : "false");
+		if (why) {
+			/*
+			 * After the last line we gave, unless we went on
+			 * through slices past it with nothing in them: then
+			 * after everything at the end of the last of those
+			 */
+			if (lines && (uint64_t)last_t > done)
+				out_printf(&o, ",\"next\":\"%lld:%lld\"",
+					   (long long)last_t,
+					   (long long)last_id);
+			else
+				out_printf(&o, ",\"next\":\"%llu:%lld\"",
+					   (unsigned long long)done,
+					   (long long)INT64_MAX);
+			out_printf(&o, ",\"why\":\"%s\"", why);
+		}
 		out_printf(&o, "}");
 	}
 

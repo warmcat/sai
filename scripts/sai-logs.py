@@ -10,6 +10,9 @@ usage: sai-logs.py [--creds FILE] [--auth URL] <site> <query>
            account may query
 
 The JSON answer goes to stdout.  The account needs the fleet log grant.
+sai-web stops a query that's taking too long, "why" being "time"; this goes
+on asking from its "next" until it has the lines asked for, and gives them as
+one answer.
 
 --creds FILE, or $SAI_LOGS_CREDS, is a file of the account's username on its
 first line, its password on its second, and its base32 TOTP secret on a later
@@ -239,7 +242,43 @@ def main():
     jar.save(ignore_discard=True, ignore_expires=True)
     if st != 200:
         sys.exit("%s: %d %s" % (url, st, body[:300].decode(errors="replace")))
+    if url.startswith("https://%s/sai/logs/?" % site):
+        body = follow(jar, site, q, body)
     sys.stdout.buffer.write(body)
+
+
+def follow(jar, site, q, body):
+    """sai-web stops an answer that's taking too long, "why" being "time",
+    with the next to go on from, even if it found nothing yet.  Go on from
+    there until we have the lines that were asked for, or there's no more,
+    and give it as one answer."""
+    d = json.loads(body)
+    if d.get("why") != "time":
+        return body
+    args = [kv for kv in urllib.parse.parse_qsl(q, keep_blank_values=True)
+            if kv[0] not in ("after", "limit")]
+    lim = dict(urllib.parse.parse_qsl(q)).get("limit")
+    lim = int(lim) if lim and lim.isdigit() else 2000
+    srcs = {s["id"]: s for s in d.get("sources", [])}
+    while d.get("why") == "time" and len(d["lines"]) < lim:
+        url = "https://%s/sai/logs/?%s" % (site, urllib.parse.urlencode(
+            args + [("after", d["next"]),
+                    ("limit", str(lim - len(d["lines"])))],
+            safe=":", quote_via=urllib.parse.quote))
+        st, _, b = req(opener(jar), url)
+        if st != 200:
+            sys.exit("%s: %d %s" % (url, st,
+                                    b[:300].decode(errors="replace")))
+        n = json.loads(b)
+        for s in n.get("sources", []):
+            srcs.setdefault(s["id"], s)
+        d["lines"] += n["lines"]
+        for k in ("truncated", "next", "why"):
+            d.pop(k, None)
+            if k in n:
+                d[k] = n[k]
+    d["sources"] = sorted(srcs.values(), key=lambda s: s["id"])
+    return json.dumps(d, separators=(",", ":")).encode()
 
 
 main()
