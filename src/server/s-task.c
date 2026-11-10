@@ -1234,6 +1234,29 @@ sais_create_and_offer_task_step(struct vhd *vhd, const char *task_uuid)
 	}
 
 	/*
+	 * The step after its last means the task is done: there's nothing to
+	 * plan or offer.  Settle it before the metrics and the planner look,
+	 * else they log about what's known of a step that doesn't exist.
+	 */
+	if (build_step >= 2 &&
+	    build_step >= sais_task_build_step_count(temp_task->build)) {
+		sai_uuid_list_t *u;
+
+		lwsl_info("%s: no more steps after build_step %d for task %s, "
+			  "setting SAIES_SUCCESS\n", __func__, build_step,
+			  temp_task->uuid);
+		sais_task_logf(vhd, temp_task->uuid,
+			       "all %d steps completed, task succeeded",
+			       build_step);
+		sais_set_task_state(vhd, temp_task->uuid, SAIES_SUCCESS, 0, 0);
+
+		if (sais_is_task_inflight(vhd, sp, temp_task->uuid, &u))
+			sais_inflight_entry_destroy(u);
+		ret = 0;
+		goto bail;
+	}
+
+	/*
 	 * What it took on this builder before: for the first step, the whole
 	 * task, since taking it commits the builder to all its steps; after
 	 * that, just the step.  It needs the repo and ref from the event.
@@ -1328,24 +1351,14 @@ sais_create_and_offer_task_step(struct vhd *vhd, const char *task_uuid)
 		}
 
 		/*
-		 * A build ending in '\n' leaves us at an empty string after
-		 * its last line rather than NULL; that isn't a step, and
-		 * sais_task_build_step_count() doesn't count it as one either
+		 * Steps past the last were settled above, by the same count:
+		 * a build ending in '\n' leaves us at an empty string after
+		 * its last line rather than NULL, and that isn't a step for
+		 * sais_task_build_step_count() either
 		 */
-		if (!p || !*p) { /* no more steps */
-			sai_uuid_list_t *u;
-
-			lwsl_info("%s: no more steps after "
-				  "build_step %d for task %s, setting SAIES_SUCCESS\n",
-				  __func__, build_step, temp_task->uuid);
-			sais_task_logf(vhd, temp_task->uuid,
-				       "all %d steps completed, task succeeded",
-				       build_step);
-			sais_set_task_state(vhd, temp_task->uuid, SAIES_SUCCESS, 0, 0);
-
-			if (sais_is_task_inflight(vhd, sp, temp_task->uuid, &u))
-				sais_inflight_entry_destroy(u);
-			ret = 0;
+		if (!p || !*p) {
+			lwsl_err("%s: %s: no step %d in its build\n", __func__,
+				 temp_task->uuid, build_step);
 			goto bail;
 		}
 
