@@ -509,6 +509,7 @@ w_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 		if (!vhd)
 			goto passthru;
 		saiw_problems_destroy(vhd);
+		saiw_event_disk_destroy(vhd);
 		saiw_event_db_close_all_now(vhd);
 		lws_struct_sq3_close(&vhd->pdb);
 		if (vhd->pdb_fleetlog) {

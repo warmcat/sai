@@ -9,6 +9,7 @@ set(SRCS
 	w-artifact.c
 	w-rss.c
 	w-fleetlog.c
+	w-eventdisk.c
 	w-ws-server.c
 	w-ws-browser.c
 	w-findings.c

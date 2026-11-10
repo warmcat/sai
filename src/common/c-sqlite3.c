@@ -24,6 +24,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <sys/stat.h>
 
 #include "include/private.h"
 
@@ -312,6 +313,46 @@ sai_event_db_cache_drop(lws_dll2_owner_t *sqlite3_cache, const char *event_uuid)
 	return 0;
 }
 
+/* an event's db is these files, see sai_event_db_path() */
+static const char * const event_db_suffixes[] = { "", "-wal", "-shm" };
+
+/*
+ * The disk an event's own db uses, its files together: its tasks, their logs
+ * and artifacts are all in there, so it's what deleting the event frees.  If
+ * given, *mtime is set to when the newest of them was written and *files to
+ * how many there are.
+ */
+
+uint64_t
+sai_event_db_disk(const char *sqlite3_path_lhs, const char *event_uuid,
+		  time_t *mtime, int *files)
+{
+	char filepath[256];
+	uint64_t size = 0;
+	struct stat st;
+	size_t n;
+
+	if (mtime)
+		*mtime = 0;
+	if (files)
+		*files = 0;
+
+	for (n = 0; n < LWS_ARRAY_SIZE(event_db_suffixes); n++) {
+		sai_event_db_path(filepath, sizeof(filepath), sqlite3_path_lhs,
+				  event_uuid, event_db_suffixes[n]);
+		if (stat(filepath, &st))
+			continue;
+
+		size += (uint64_t)st.st_blocks * 512ull;
+		if (files)
+			(*files)++;
+		if (mtime && st.st_mtime > *mtime)
+			*mtime = st.st_mtime;
+	}
+
+	return size;
+}
+
 /*
  * What we want is for the files not to exist, so one that already doesn't is
  * fine: the -wal and -shm files are normally only there while something has
@@ -321,14 +362,13 @@ sai_event_db_cache_drop(lws_dll2_owner_t *sqlite3_cache, const char *event_uuid)
 int
 sai_event_db_delete_database(const char *sqlite3_path_lhs, const char *event_uuid)
 {
-	static const char * const suffixes[] = { "", "-wal", "-shm" };
 	char filepath[256];
 	int ra = 0;
 	size_t n;
 
-	for (n = 0; n < LWS_ARRAY_SIZE(suffixes); n++) {
+	for (n = 0; n < LWS_ARRAY_SIZE(event_db_suffixes); n++) {
 		sai_event_db_path(filepath, sizeof(filepath), sqlite3_path_lhs,
-				  event_uuid, suffixes[n]);
+				  event_uuid, event_db_suffixes[n]);
 
 		if (unlink(filepath) && errno != ENOENT) {
 			lwsl_err("%s: unable to delete %s (%d)\n", __func__,

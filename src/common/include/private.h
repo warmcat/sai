@@ -1549,6 +1549,10 @@ sai_event_db_path(char *buf, size_t len, const char *sqlite3_path_lhs,
 int
 sai_event_db_cache_drop(lws_dll2_owner_t *sqlite3_cache, const char *event_uuid);
 
+uint64_t
+sai_event_db_disk(const char *sqlite3_path_lhs, const char *event_uuid,
+		  time_t *mtime, int *files);
+
 int
 sai_event_db_delete_database(const char *sqlite3_path_lhs, const char *event_uuid);
 

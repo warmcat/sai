@@ -1522,6 +1522,22 @@ div.ibuil.plan-waiting .plan-state {
 	white-space: nowrap;
 }
 
+/* the disk an event uses, what deleting it frees */
+.ev-disk {
+	font-size: 8pt;
+	font-weight: normal;
+	opacity: 0.75;
+	margin-left: 8px;
+	white-space: nowrap;
+}
+.sb-event-disk {
+	/* its own column, wherever the bar's collapsing leaves the rest */
+	grid-column: 6;
+	font-size: 7pt;
+	opacity: 0.75;
+	white-space: nowrap;
+}
+
 .login-status-container {
 	margin-top: 6px;
 	width: 100%;
@@ -2269,7 +2285,7 @@ div.ibuil.vm-builder {
  */
 .sb-event-row {
 	display: grid;
-	grid-template-columns: 150px 96px minmax(60px, auto) 250px max-content;
+	grid-template-columns: 150px 96px minmax(60px, auto) 250px max-content max-content;
 	align-items: center;
 	column-gap: 10px;
 	padding: 2px 10px;

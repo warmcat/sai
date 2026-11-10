@@ -293,6 +293,11 @@ struct vhd {
 	lws_usec_t			fleetlog_deadline;
 	const char			*fleetlog_service; /* pvo, the grant */
 	const char			*fleetlog_db; /* pvo, or NULL */
+
+	/* events whose disk may have changed, see w-eventdisk.c */
+	lws_dll2_owner_t		evdisk_owner;
+	lws_sorted_usec_list_t		sul_evdisk;
+	lws_usec_t			evdisk_last; /* when we last told */
 };
 
 /* nonzero if a "projects" pvo limits the projects this vhost shows */
@@ -498,6 +503,14 @@ saiw_problems_pss_close(struct pss *pss);
 
 void
 saiw_problems_destroy(struct vhd *vhd);
+
+/* w-eventdisk.c */
+
+void
+saiw_event_disk_changed(struct vhd *vhd, const char *uuid);
+
+void
+saiw_event_disk_destroy(struct vhd *vhd);
 
 /* w-findings.c, for admins only */
 

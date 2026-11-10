@@ -2534,6 +2534,13 @@ saiw_browser_queue_overview(struct vhd *vhd, struct pss *pss)
 			p = start;
 		}
 
+		/* what deleting it would free, see w-eventdisk.c */
+		p += lws_snprintf((char *)p, lws_ptr_diff_size_t(end, p),
+				  ", \"disk\":%llu", (unsigned long long)
+				  (e->pruned ? 0 : sai_event_db_disk(
+						vhd->sqlite3_path_lhs, e->uuid,
+						NULL, NULL)));
+
 		task_index = 0;
 
 		/*

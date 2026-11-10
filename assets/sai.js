@@ -981,6 +981,36 @@ var deleted_events_cache = new Set();
 var loaded_events = [], selected_event_uuid = null, selected_task_uuid = null, total_events = 0, current_offset = 0;
 
 /*
+ * The disk each event uses, by uuid: what deleting it would free.  It comes
+ * with the event in an overview, and as it grows, in eventdisk messages.
+ */
+var sai_event_disk = {};
+
+/* what to show for an event's disk, "" when we don't know */
+function sai_event_disk_text(uuid)
+{
+	var d = sai_event_disk[uuid];
+
+	if (typeof d !== "number" || !d)
+		return "";
+
+	return humanize(d) + "B";
+}
+
+/* show an event's disk wherever it's shown */
+function sai_event_disk_show(uuid)
+{
+	var t = sai_event_disk_text(uuid);
+
+	["evdisk-", "sbdisk-"].forEach(function(pre) {
+		var el = document.getElementById(pre + uuid);
+
+		if (el)
+			el.textContent = t;
+	});
+}
+
+/*
  * Sidebar (merged top pane) state.  The user picks a project (col 2), then a
  * branch (col 3); col 4 lists that project+branch's events newest-first.
  * sb_projects / sb_branches are the unique values advertised by the server.
@@ -1819,6 +1849,12 @@ function render_sb_events()
 			s += "<span class=\"sb-event-bar\" id=\"sbbar-" + san(e.uuid) + "\"></span>";
 			/* when the plan expects it to finish, after the bar */
 			s += "<span class=\"sb-event-eta\" id=\"sbeta-" + san(e.uuid) + "\"></span>";
+			/* what deleting it would free */
+			if (!e.pruned)
+				s += "<span class=\"sb-event-disk\" id=\"sbdisk-" +
+				     san(e.uuid) + "\" title=\"Disk its tasks, logs " +
+				     "and artifacts use\">" +
+				     san(sai_event_disk_text(e.uuid)) + "</span>";
 			s += "</div>";
 		});
 	}
@@ -3656,6 +3692,10 @@ function render_selected_event_tasks(o) {
 	     "</span>";
 	/* when the planner expects it to finish, filled from the plan */
 	s += "<span class=\"ev-eta\" id=\"eveta-" + san(e.uuid) + "\"></span>";
+	/* what deleting it would free */
+	s += "<span class=\"ev-disk\" id=\"evdisk-" + san(e.uuid) + "\" " +
+	     "title=\"Disk its tasks, logs and artifacts use, which deleting " +
+	     "the event frees\">" + san(sai_event_disk_text(e.uuid)) + "</span>";
 	/* admin-only restart-all / delete-event controls live here now */
 	if (!gitohashi_integ && auth_state === SaiAuthState.LOGGED_IN_GRANT_ADMIN) {
 		s += "<img class=\"rebuild\" alt=\"rebuild all\" src=\"/sai/rebuild.png\" " +
@@ -6031,6 +6071,12 @@ function ws_open_sai()
 				 */
 				if (jso.overview) {
 					jso.overview = jso.overview.filter(o => !deleted_events_cache.has(o.e.uuid));
+					jso.overview.forEach(function(o) {
+						if (!o.e || typeof o.disk !== "number")
+							return;
+						sai_event_disk[o.e.uuid] = o.disk;
+						sai_event_disk_show(o.e.uuid);
+					});
 					if (jso.overview.length === 0 && typeof jso.total_events === 'undefined') {
 						break;
 					}
@@ -6638,6 +6684,14 @@ function ws_open_sai()
 
 			case "com.warmcat.sai.task_gone":
 				sai_task_gone(jso);
+				break;
+
+			case "com.warmcat.sai.eventdisk":
+				if (typeof jso.uuid === "string" &&
+				    typeof jso.disk === "number") {
+					sai_event_disk[jso.uuid] = jso.disk;
+					sai_event_disk_show(jso.uuid);
+				}
 				break;
 
 			case "com.warmcat.sai.event_pruned":

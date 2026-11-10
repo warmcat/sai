@@ -128,23 +128,11 @@ typedef struct sais_evdb {
 static void
 sais_event_db_stat(struct vhd *vhd, sais_evdb_t *ed)
 {
-	static const char * const suffixes[] = { "", "-wal", "-shm" };
-	char filepath[256];
-	struct stat st;
-	size_t n;
+	int files;
 
-	for (n = 0; n < LWS_ARRAY_SIZE(suffixes); n++) {
-		sai_event_db_path(filepath, sizeof(filepath),
-				  vhd->sqlite3_path_lhs, ed->uuid,
-				  suffixes[n]);
-		if (stat(filepath, &st))
-			continue;
-
-		ed->files++;
-		ed->size += (uint64_t)st.st_blocks * 512ull;
-		if (st.st_mtime > ed->mtime)
-			ed->mtime = st.st_mtime;
-	}
+	ed->size = sai_event_db_disk(vhd->sqlite3_path_lhs, ed->uuid,
+				     &ed->mtime, &files);
+	ed->files = (char)files;
 }
 
 /*

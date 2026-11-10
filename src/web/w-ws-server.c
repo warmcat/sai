@@ -482,12 +482,14 @@ saiw_lp_rx(void *userobj, const uint8_t *buf, size_t len, int flags)
 			ei = (sai_browse_rx_evinfo_t *)m->a.dest;
 			lwsl_info("%s: TASKCHANGE %s\n", __func__, ei->event_hash);
 			saiw_browsers_task_state_change(vhd, ei->event_hash);
+			saiw_event_disk_changed(vhd, ei->event_hash);
 			break;
 
 		case SAIS_WS_WEBSRV_RX_EVENTCHANGE:
 			ei = (sai_browse_rx_evinfo_t *)m->a.dest;
 			lwsl_notice("%s: EVENTCHANGE %s\n", __func__, ei->event_hash);
 			saiw_event_state_change(vhd, ei->event_hash);
+			saiw_event_disk_changed(vhd, ei->event_hash);
 			break;
 
 		case SAIS_WS_WEBSRV_RX_SAI_BUILDERS:
@@ -587,6 +589,8 @@ saiw_lp_rx(void *userobj, const uint8_t *buf, size_t len, int flags)
 
 		case SAIS_WS_WEBSRV_RX_TASKLOGS:
 			ei = (sai_browse_rx_evinfo_t *)m->a.dest;
+			/* its event's db grew, whoever's looking at the logs */
+			saiw_event_disk_changed(vhd, ei->event_hash);
 			lws_start_foreach_dll(struct lws_dll2 *, p, vhd->subs_owner.head) {
 				struct pss *pss = lws_container_of(p, struct pss, subs_list);
 				if (!strcmp(pss->sub_task_uuid, ei->event_hash))
