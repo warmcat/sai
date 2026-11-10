@@ -84,6 +84,15 @@ typedef struct saiv_vm {
 	char			ip[48];
 	/* sai-server has listed its builder as having work */
 	char			had_work;
+	/*
+	 * Which instance of the name it is, its builder's proof of being it,
+	 * if the builder has asked for that yet, and the event sai-server
+	 * says it's for, "" until it's given a task: see v-token.c
+	 */
+	char			id[17];
+	char			token[SAI_VM_TOKEN_LEN + 1];
+	char			token_issued;
+	char			event[33];
 	lws_sorted_usec_list_t	sul_timeout;
 	lws_sorted_usec_list_t	sul_destroy;
 } saiv_vm_t;
@@ -134,6 +143,7 @@ LWS_SS_USER_TYPEDEF
 	struct lejp_ctx		ctx;
 	lws_struct_args_t	a;
 	char			parsing;
+	char			connected;
 } saiv_server_link_t;
 
 extern struct sai_virt virt;
@@ -159,5 +169,31 @@ saiv_try_spawn(void);
 
 void
 saiv_vm_left_empty(saiv_vm_t *vm);
+
+saiv_vm_t *
+saiv_find_vm(const char *name);
+
+/* v-token.c */
+
+int
+saiv_vm_token_new(saiv_vm_t *vm);
+
+void
+saiv_vm_token_load(saiv_vm_t *vm);
+
+void
+saiv_vm_token_save(const saiv_vm_t *vm);
+
+void
+saiv_vm_token_forget(const saiv_vm_t *vm);
+
+void
+saiv_vms_tell_server(saiv_server_link_t *g);
+
+void
+saiv_vms_tell_servers(void);
+
+void
+saiv_vms_note_events(const sai_platform_pending_tasks_t *pt);
 
 #endif

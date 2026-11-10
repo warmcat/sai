@@ -69,6 +69,13 @@
  */
 #define SAI_LINKAUTH_SCHEMA "com.warmcat.sai.linkauth"
 
+/*
+ * A VM sai-virt spawned has a token of its own, this many hex chars, that its
+ * builder gives as the link auth secret in place of the fleet's link-key: see
+ * "One event to a VM" in READMEs/README-sai-virt.md
+ */
+#define SAI_VM_TOKEN_LEN 64
+
 #define SAI_BUILDER_INSTANCE_LIMIT 256
 
 /*
@@ -1009,6 +1016,8 @@ typedef struct sai_plat {
 	uint64_t			last_seen; /* unix time */
 	int				powering_up; /* 1 = sai-power is booting it */
 	int				powering_down;
+	/* server: the token of the VM it's in, "" if none, see s-vm.c */
+	char				vm_token[SAI_VM_TOKEN_LEN + 1];
 	unsigned int			job_limit;
 	unsigned int			step_timeout_secs; /* the most a step may run */
 
@@ -1410,18 +1419,57 @@ typedef struct sai_busy_builder {
 	char			name[96]; /* host.platform */
 } sai_busy_builder_t;
 
+/* how many of a platform's unmet tasks are one event's */
+typedef struct sai_pending_event {
+	lws_dll2_t		list;
+	char			event[33];
+	unsigned int		unmet;
+} sai_pending_event_t;
+
 typedef struct sai_platform_pending_task {
 	lws_dll2_t		list;
 	char			plat[64];
 	unsigned int		pending;
 	unsigned int		unmet;
 	lws_dll2_owner_t	busy; /* sai_busy_builder_t */
+	lws_dll2_owner_t	events; /* sai_pending_event_t */
 } sai_platform_pending_task_t;
+
+/*
+ * A VM sai-virt spawned, see "One event to a VM" in README-sai-virt.md.
+ *
+ * sai-virt tells sai-server the VMs it has, com.warmcat.sai.virt.vms: each
+ * one's name, an id that says which instance of that name it is, since names
+ * are used again, the token only that instance was given, once its builder
+ * has asked for it, and the event sai-server last said it's for, so a
+ * sai-server that restarted learns it again.  The builder in the VM proves
+ * who it is to sai-server with the token, in place of the fleet's link-key.
+ *
+ * sai-server tells sai-virt, in com.warmcat.sai.power.pending_tasks, which
+ * event each VM is for, by name and id: the event of the first task it gave
+ * it, and the only one it will give it tasks from.  No token goes that way.
+ */
+typedef struct sai_virt_vm {
+	lws_dll2_t		list;
+	char			name[64];
+	char			id[17]; /* which instance of the name, not secret */
+	char			token[SAI_VM_TOKEN_LEN + 1]; /* "" until its builder asked for it */
+	char			event[33]; /* "" until it's given a task */
+	char			host[64]; /* server: the sai-virt it's on */
+} sai_virt_vm_t;
+
+typedef struct sai_virt_vms {
+	char			host[64]; /* the sai-virt these are all of */
+	lws_dll2_owner_t	vms; /* sai_virt_vm_t */
+} sai_virt_vms_t;
+
+#define SAI_VIRT_VMS_SCHEMA "com.warmcat.sai.virt.vms"
 
 typedef struct sai_platform_pending_tasks {
 	lws_dll2_t		list;
 	char			pcons[1024];
 	lws_dll2_owner_t	tasks; /* sai_platform_pending_task_t */
+	lws_dll2_owner_t	vms; /* sai_virt_vm_t, name and event only */
 } sai_platform_pending_tasks_t;
 
 /*
@@ -1517,8 +1565,11 @@ extern const lws_struct_map_t
 	lsm_schema_json_map_watcher[1],
 	lsm_watcher_conf[1],
 	lsm_busy_builder[1],
-	lsm_pending_task[4],
-	lsm_pending_tasks[2],
+	lsm_pending_task[5],
+	lsm_virt_vm[4],
+	lsm_virt_vms[2],
+	lsm_schema_virt_vms[1],
+	lsm_pending_tasks[3],
 	lsm_schema_pending_tasks[1];
 
 extern const lws_ss_info_t ssi_said_logproxy;

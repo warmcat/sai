@@ -94,6 +94,14 @@ struct saib_opaque_spawn {
 #define saib_is_ephemeral()	(builder.one_shot_active || \
 				 builder.event_affinity_active)
 
+/*
+ * What we prove ourselves to sai-server with: our VM's own token if sai-virt
+ * gave us one, which is good for being this VM and nothing else, or else the
+ * fleet's link-key
+ */
+#define saib_link_secret()	(builder.vm_token[0] ? builder.vm_token : \
+				 builder.link_key ? builder.link_key : "")
+
 #define SAI_LOAD_REPORT_US			(1 * LWS_US_PER_SEC)
 #define SAI_IDLE_GRACE_US			(builder.one_shot_active ? (10 * LWS_US_PER_SEC) : \
 						 builder.event_affinity_active ? (15 * LWS_US_PER_SEC) : \
@@ -285,6 +293,11 @@ struct sai_builder {
 
 	/* fleet secret shared with sai-server ("link-key" in conf) */
 	const char		*link_key;
+	/*
+	 * In a sai-virt VM: what sai-virt gave us to prove to sai-server
+	 * we're this instance of the VM, "" if it didn't, see b-whoami.c
+	 */
+	char			vm_token[SAI_VM_TOKEN_LEN + 1];
 
 	const char		*url_sai_power;
 	/* the first server in the conf: our logs go there once operational */

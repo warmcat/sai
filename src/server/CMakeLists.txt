@@ -13,6 +13,7 @@ set(SRCS
 	s-task-helpers.c
 	s-metrics.c
 	s-samples.c
+	s-vm.c
 	s-planner.c
 	s-plan.c
 	s-hardware.c

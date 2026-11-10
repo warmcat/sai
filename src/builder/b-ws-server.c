@@ -940,7 +940,7 @@ saib_m_state(void *userobj, void *sh, lws_ss_constate_t state,
 			uint8_t abuf[LWS_PRE + 256];
 			size_t al;
 
-			if (!builder.link_key)
+			if (!builder.link_key && !builder.vm_token[0])
 				lwsl_err("%s: no link-key in conf, "
 					 "sai-server will refuse us\n",
 					 __func__);
@@ -949,8 +949,7 @@ saib_m_state(void *userobj, void *sh, lws_ss_constate_t state,
 					sizeof(abuf) - LWS_PRE,
 					"{\"schema\":\"" SAI_LINKAUTH_SCHEMA
 					"\",\"secret\":\"%s\"}",
-					builder.link_key ?
-						builder.link_key : "");
+					saib_link_secret());
 
 			if (saib_srv_queue_tx(spm->ss, abuf + LWS_PRE, al,
 					      LWSSS_FLAG_SOM |

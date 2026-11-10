@@ -1627,6 +1627,11 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 					continue;
 				}
 
+				/* a VM is itself and nothing else, see s-vm.c */
+				if (!sais_vm_plat_name_ok(vhd, pss->vm_token,
+							  build->name))
+					continue;
+
 				lws_sql_purify(esc_name, build->name,
 					       sizeof(esc_name));
 				lws_sql_purify(esc_platform, build->platform,
@@ -1766,6 +1771,10 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 
 					lws_dll2_add_tail(&live_sp->sai_plat_list, &vhd->server.builder_owner);
 				}
+
+				/* the VM it's in, if it proved it's one */
+				lws_strncpy(live_sp->vm_token, pss->vm_token,
+					    sizeof(live_sp->vm_token));
 
 				/* which machine it's on, by what it just said */
 				sais_hardware_attach(vhd, live_sp);

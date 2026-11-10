@@ -82,11 +82,25 @@ sais_link_auth_lejp_cb(struct lejp_ctx *ctx, char reason)
 	if (reason == LEJPCB_VAL_STR_END && ctx->path_match == 1) {
 		size_t kl = strlen(vhd->link_key);
 
-		if (strlen(ctx->buf) != kl ||
-		    lws_timingsafe_bcmp(ctx->buf, vhd->link_key, (uint32_t)kl))
+		pss->vm_token[0] = '\0';
+
+		if (strlen(ctx->buf) == kl &&
+		    !lws_timingsafe_bcmp(ctx->buf, vhd->link_key, (uint32_t)kl)) {
+			pss->auth_secret_ok = 1;
+			return 0;
+		}
+
+		/*
+		 * Not the fleet's: a builder in a VM sai-virt told us of has
+		 * a token of its own, good for being that VM and nothing
+		 * else, see s-vm.c.  Never on /power, which is where we're
+		 * told what the tokens are.
+		 */
+		if (pss->is_power || !sais_vm_by_token(vhd, ctx->buf))
 			/* wrong secret... kill the parse */
 			return -1;
 
+		lws_strncpy(pss->vm_token, ctx->buf, sizeof(pss->vm_token));
 		pss->auth_secret_ok = 1;
 	}
 
@@ -556,6 +570,7 @@ s_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 		sais_idle_destroy(vhd);
 		sais_metrics_destroy(vhd);
 		sais_samples_destroy(vhd);
+		sais_vm_destroy(vhd);
 		sais_hardware_destroy(vhd);
 		sais_plan_destroy(vhd);
 		goto passthru;

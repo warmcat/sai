@@ -14,7 +14,7 @@
 
 #include "v-private.h"
 
-static saiv_vm_t *
+saiv_vm_t *
 saiv_find_vm(const char *name)
 {
 	lws_start_foreach_dll(struct lws_dll2 *, d, virt.plat_owner.head) {
@@ -186,7 +186,7 @@ int
 callback_virt_http(struct lws *wsi, enum lws_callback_reasons reason,
 		   void *user, void *in, size_t len)
 {
-	char vm_id[64], reply[96], peer[64];
+	char vm_id[64], reply[SAI_VM_TOKEN_LEN + 32], peer[64];
 	saiv_vm_t *vm;
 	const char *path;
 
@@ -244,6 +244,32 @@ callback_virt_http(struct lws *wsi, enum lws_callback_reasons reason,
 
 			/* sai-builder only proceeds on an "ACK:" reply, like sai-power's */
 			return saiv_http_reply_text(wsi, "ACK: destroying VM in 2s");
+		}
+
+		if (len > 7 && !strncmp(path, "/token/", 7)) {
+			/*
+			 * The VM's builder wants its proof of being this
+			 * instance of the VM, for sai-server, see v-token.c.
+			 * Only the VM itself is told it, and sai-server
+			 * hears of it from us before the builder gets there.
+			 */
+			lws_strncpy(vm_id, path + 7, sizeof(vm_id));
+
+			vm = saiv_vm_named_by_peer(wsi, vm_id, "token");
+			if (!vm || !vm->token[0])
+				return saiv_http_reply_text(wsi,
+							"NAK: no token for you");
+
+			if (!vm->token_issued) {
+				vm->token_issued = 1;
+				saiv_vm_token_save(vm);
+				saiv_vms_tell_servers();
+			}
+
+			lws_snprintf(reply, sizeof(reply), "ACK: %s",
+				     vm->token);
+
+			return saiv_http_reply_text(wsi, reply);
 		}
 
 		if (len > 6 && !strncmp(path, "/stay/", 6)) {

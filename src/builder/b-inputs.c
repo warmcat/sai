@@ -152,7 +152,7 @@ saib_inputs_tx(void *userobj, lws_ss_tx_ordinal_t ord, uint8_t *buf,
 		*len = (size_t)lws_snprintf((char *)buf, *len,
 			 "{\"schema\":\"" SAI_LINKAUTH_SCHEMA
 			 "\",\"secret\":\"%s\"}",
-			 builder.link_key ? builder.link_key : "");
+			 saib_link_secret());
 		is->sent_auth = 1;
 
 		return lws_ss_request_tx(is->ss);

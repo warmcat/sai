@@ -242,6 +242,8 @@ struct pss {
 	char			alloc_reason[160]; /* why the planner chose it */
 
 	char			peer_ip[48];
+	/* the VM token the link authenticated with, "" for the link-key */
+	char			vm_token[SAI_VM_TOKEN_LEN + 1];
 	/* the pending platforms report we last sent, heap, NUL-terminated */
 	char			*last_power_report;
 	/*
@@ -307,6 +309,7 @@ typedef struct sais_plat {
 	int		pending_count;
 	int		unmet_count;
 	lws_dll2_owner_t busy_builders; /* sai_busy_builder_t, in ac_plats */
+	lws_dll2_owner_t events; /* sai_pending_event_t, in ac_plats */
 } sais_plat_t;
 
 /*
@@ -469,6 +472,7 @@ struct vhd {
 	/* pss lists */
 	struct lws_dll2_owner	builders;
 	struct lws_dll2_owner	sai_powers;
+	lws_dll2_owner_t	vms; /* sai_virt_vm_t, see s-vm.c */
 	struct lws_dll2_owner	pending_plats;
 	lws_dll2_owner_t	powering_up_list; /* sai_powering_up_plat_t */
 	lws_dll2_owner_t	shell_sessions; /* sai_shell_session_t */
@@ -945,6 +949,26 @@ sais_sample_arrived(struct vhd *vhd, struct pss *pss, sai_sample_t *sample);
 void
 sais_samples_destroy(struct vhd *vhd);
 
+/* s-vm.c */
+
+sai_virt_vm_t *
+sais_vm_by_token(struct vhd *vhd, const char *token);
+
+int
+sais_vm_plat_name_ok(struct vhd *vhd, const char *token, const char *name);
+
+sai_virt_vm_t *
+sais_vm_of_plat(struct vhd *vhd, const sai_plat_t *sp, char *gone);
+
+void
+sais_vm_bind(struct vhd *vhd, sai_virt_vm_t *vm, const char *task_uuid);
+
+int
+sais_vm_list_rx(struct vhd *vhd, const sai_virt_vms_t *l);
+
+void
+sais_vm_destroy(struct vhd *vhd);
+
 /* s-planner.c: decides how a step runs from its metrics */
 
 void
@@ -1038,7 +1062,7 @@ sais_plan_metric_arrived(struct vhd *vhd, const sai_build_metric_t *m);
  */
 int
 sais_plan_next_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
-		    const char *platform);
+		    const char *platform, const char *only);
 void
 sais_plan_destroy(struct vhd *vhd);
 

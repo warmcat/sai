@@ -826,6 +826,11 @@ const lws_struct_map_t lsm_busy_builder[] = {
 	LSM_CARRAY	(sai_busy_builder_t, name,			"name"),
 };
 
+static const lws_struct_map_t lsm_pending_event[] = {
+	LSM_CARRAY	(sai_pending_event_t, event,			"event"),
+	LSM_UNSIGNED	(sai_pending_event_t, unmet,			"unmet"),
+};
+
 const lws_struct_map_t lsm_pending_task[] = {
 	LSM_CARRAY	(sai_platform_pending_task_t, plat,		"plat"),
 	LSM_UNSIGNED	(sai_platform_pending_task_t, pending,		"pending"),
@@ -833,6 +838,35 @@ const lws_struct_map_t lsm_pending_task[] = {
 	LSM_LIST	(sai_platform_pending_task_t, busy,
 			 sai_busy_builder_t, list,
 			 NULL, lsm_busy_builder,			"busy"),
+	LSM_LIST	(sai_platform_pending_task_t, events,
+			 sai_pending_event_t, list,
+			 NULL, lsm_pending_event,			"events"),
+};
+
+/* what sai-virt says of a VM: sai-server is the only one sent a token */
+const lws_struct_map_t lsm_virt_vm[] = {
+	LSM_CARRAY	(sai_virt_vm_t, name,				"name"),
+	LSM_CARRAY	(sai_virt_vm_t, id,				"id"),
+	LSM_CARRAY	(sai_virt_vm_t, token,				"token"),
+	LSM_CARRAY	(sai_virt_vm_t, event,				"event"),
+};
+
+/* what sai-server says of one back: which event it's for, and no token */
+static const lws_struct_map_t lsm_virt_vm_event[] = {
+	LSM_CARRAY	(sai_virt_vm_t, name,				"name"),
+	LSM_CARRAY	(sai_virt_vm_t, id,				"id"),
+	LSM_CARRAY	(sai_virt_vm_t, event,				"event"),
+};
+
+const lws_struct_map_t lsm_virt_vms[] = {
+	LSM_CARRAY	(sai_virt_vms_t, host,				"host"),
+	LSM_LIST	(sai_virt_vms_t, vms, sai_virt_vm_t, list,
+			 NULL, lsm_virt_vm,				"vms"),
+};
+
+const lws_struct_map_t lsm_schema_virt_vms[] = {
+	LSM_SCHEMA	(sai_virt_vms_t, NULL, lsm_virt_vms,
+			 SAI_VIRT_VMS_SCHEMA),
 };
 
 const lws_struct_map_t lsm_pending_tasks[] = {
@@ -840,6 +874,9 @@ const lws_struct_map_t lsm_pending_tasks[] = {
 	LSM_LIST	(sai_platform_pending_tasks_t, tasks,
 			 sai_platform_pending_task_t, list,
 			 NULL, lsm_pending_task, "tasks"),
+	LSM_LIST	(sai_platform_pending_tasks_t, vms,
+			 sai_virt_vm_t, list,
+			 NULL, lsm_virt_vm_event, "vms"),
 };
 
 const lws_struct_map_t lsm_schema_pending_tasks[] = {

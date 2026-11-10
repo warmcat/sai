@@ -1319,12 +1319,13 @@ sais_plan_metric_arrived(struct vhd *vhd, const sai_build_metric_t *m)
 
 /*
  * The scan for work on a platform: the first task in its queue that this
- * builder can start, checked against its row as it is now
+ * builder can start, checked against its row as it is now.  only, if not NULL
+ * or empty, is the one event it may have tasks from.
  */
 
 int
 sais_plan_next_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
-		    const char *platform)
+		    const char *platform, const char *only)
 {
 	sais_plan_pplat_t *pl = NULL;
 	lws_dll2_owner_t *owners[2];
@@ -1368,6 +1369,9 @@ sais_plan_next_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 			     pt->state != SAIES_STEP_SUCCESS) ||
 			    (pt->builder_name[0] &&
 			     strcmp(pt->builder_name, sp->name)) ||
+			    /* the builder's VM is for one event, see s-vm.c */
+			    (only && only[0] &&
+			     strncmp(pt->pub.uuid, only, 32)) ||
 			    sais_is_task_inflight(vhd, NULL, pt->pub.uuid, NULL))
 				continue;
 

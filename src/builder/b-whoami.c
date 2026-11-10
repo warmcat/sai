@@ -46,10 +46,19 @@ LWS_SS_USER_TYPEDEF
 	char			replied;
 } saib_whoami_t;
 
-static struct lws_ss_handle *ss_whoami;
-static lws_sorted_usec_list_t sul_whoami;
+/* sai-virt gets this long to say what our token is, or we go on without */
+#define SAIB_VMTOKEN_WAIT_US		(10 * LWS_US_PER_SEC)
+
+LWS_SS_USER_TYPEDEF
+	char			url[256]; /* ss metadata points here, not copied */
+	char			reply[SAI_VM_TOKEN_LEN + 32];
+	size_t			len;
+} saib_vmtoken_t;
+
+static struct lws_ss_handle *ss_whoami, *ss_vmtoken;
+static lws_sorted_usec_list_t sul_whoami, sul_vmtoken;
 static lws_usec_t whoami_retry_us = SAIB_WHOAMI_RETRY_MIN_US;
-static char whoami_done;
+static char whoami_done, whoami_named;
 
 static void
 sul_whoami_cb(lws_sorted_usec_list_t *sul);
@@ -75,6 +84,143 @@ saib_whoami_name_ok(const char *p, size_t len)
 			return 0;
 
 	return 1;
+}
+
+/*
+ * Now we know which VM we are, we ask sai-virt for the token that proves to
+ * sai-server we're this instance of it, at /token/<vm>.  sai-server holds a
+ * builder that came in on a VM's token to that VM's name, and to tasks from
+ * one event, see src/server/s-vm.c: nothing we run later can talk it out of
+ * that, since the token is all it can show.  This is before we connect to
+ * anything else or run anything from outside.
+ *
+ * A sai-virt from before tokens doesn't have one for us, and then we carry on
+ * with the fleet's link-key from our conf, if the image has it, as before.
+ * Either way we finish here, and go on to OPERATIONAL from sul_whoami_cb().
+ */
+
+static void
+saib_vmtoken_finish(const char *why)
+{
+	if (whoami_done)
+		return;
+
+	if (builder.vm_token[0])
+		lwsl_notice("%s: sai-virt gave us our VM's token\n", __func__);
+	else
+		lwsl_notice("%s: no VM token (%s): using the conf's link-key\n",
+			    __func__, why);
+
+	lws_sul_cancel(&sul_vmtoken);
+	whoami_done = 1;
+
+	/* move on from outside any ss callback */
+	lws_sul_schedule(builder.context, 0, &sul_whoami, sul_whoami_cb, 1);
+}
+
+static void
+sul_vmtoken_cb(lws_sorted_usec_list_t *sul)
+{
+	saib_vmtoken_finish("sai-virt didn't answer");
+}
+
+static lws_ss_state_return_t
+saib_vmtoken_rx(void *userobj, const uint8_t *buf, size_t len, int flags)
+{
+	saib_vmtoken_t *g = (saib_vmtoken_t *)userobj;
+	size_t n;
+
+	if (flags & LWSSS_FLAG_SOM)
+		g->len = 0;
+
+	n = sizeof(g->reply) - 1 - g->len;
+	if (len < n)
+		n = len;
+	memcpy(g->reply + g->len, buf, n);
+	g->len += n;
+
+	if (!(flags & LWSSS_FLAG_EOM))
+		return LWSSSSRET_OK;
+
+	g->reply[g->len] = '\0';
+	while (g->len && (g->reply[g->len - 1] == '\n' ||
+			  g->reply[g->len - 1] == '\r'))
+		g->reply[--g->len] = '\0';
+
+	if (g->len == 5 + SAI_VM_TOKEN_LEN && !memcmp(g->reply, "ACK: ", 5)) {
+		for (n = 5; n < g->len; n++)
+			if (!((g->reply[n] >= '0' && g->reply[n] <= '9') ||
+			      (g->reply[n] >= 'a' && g->reply[n] <= 'f')))
+				break;
+		if (n == g->len)
+			lws_strncpy(builder.vm_token, g->reply + 5,
+				    sizeof(builder.vm_token));
+	}
+
+	saib_vmtoken_finish("sai-virt has none for us");
+
+	return LWSSSSRET_OK;
+}
+
+static lws_ss_state_return_t
+saib_vmtoken_tx(void *userobj, lws_ss_tx_ordinal_t ord, uint8_t *buf,
+		size_t *len, int *flags)
+{
+	*len = 0;
+	*flags = LWSSS_FLAG_SOM | LWSSS_FLAG_EOM;
+
+	return LWSSSSRET_OK;
+}
+
+static lws_ss_state_return_t
+saib_vmtoken_state(void *userobj, void *sh, lws_ss_constate_t state,
+		   lws_ss_tx_ordinal_t ack)
+{
+	switch (state) {
+	case LWSSSCS_DISCONNECTED:
+	case LWSSSCS_ALL_RETRIES_FAILED:
+		/* it answered, or it has no such thing to ask for */
+		saib_vmtoken_finish("sai-virt has none for us");
+		break;
+
+	default:
+		break;
+	}
+
+	return LWSSSSRET_OK;
+}
+
+LWS_SS_INFO("sai_power", saib_vmtoken_t)
+	.rx				= saib_vmtoken_rx,
+	.tx				= saib_vmtoken_tx,
+	.state				= saib_vmtoken_state,
+};
+
+static void
+saib_vmtoken_start(void)
+{
+	saib_vmtoken_t *g;
+
+	if (lws_ss_create(builder.context, 0, &ssi_saib_vmtoken_t, NULL,
+			  &ss_vmtoken, NULL, NULL)) {
+		saib_vmtoken_finish("unable to create the stream to ask");
+		return;
+	}
+
+	g = (saib_vmtoken_t *)lws_ss_to_user_object(ss_vmtoken);
+	lws_snprintf(g->url, sizeof(g->url), "%s/token/%s",
+		     builder.url_sai_power, builder.host);
+	if (lws_ss_set_metadata(ss_vmtoken, "url", g->url, strlen(g->url)))
+		lwsl_err("%s: unable to set url\n", __func__);
+
+	lws_sul_schedule(builder.context, 0, &sul_vmtoken, sul_vmtoken_cb,
+			 SAIB_VMTOKEN_WAIT_US);
+
+	if (lws_ss_client_connect(ss_vmtoken))
+		lwsl_ss_err(ss_vmtoken, "unable to connect");
+
+	if (lws_ss_request_tx(ss_vmtoken))
+		lwsl_ss_warn(ss_vmtoken, "unable to request tx");
 }
 
 static void
@@ -113,11 +259,11 @@ saib_whoami_reply(saib_whoami_t *g)
 		    __func__, host, builder.host ? builder.host : "none");
 
 	builder.host = host;
-	whoami_done = 1;
+	whoami_named = 1;
 
-	/* move on from outside this callback */
-	lws_sul_schedule(builder.context, 0, &sul_whoami,
-			 sul_whoami_cb, 1);
+	/* and what proves it, before we go on: see saib_vmtoken_finish() */
+	if (!ss_vmtoken)
+		saib_vmtoken_start();
 }
 
 static lws_ss_state_return_t
@@ -174,7 +320,8 @@ saib_whoami_state(void *userobj, void *sh, lws_ss_constate_t state,
 			break;
 		/* fallthru */
 	case LWSSSCS_ALL_RETRIES_FAILED:
-		if (!whoami_done)
+		/* once it has named us, what's left is the token's business */
+		if (!whoami_done && !whoami_named)
 			lws_sul_schedule(builder.context, 0, &sul_whoami,
 					 sul_whoami_cb, whoami_retry_us);
 		break;
@@ -201,6 +348,8 @@ sul_whoami_cb(lws_sorted_usec_list_t *sul)
 		 * yet, and going through the transition again retries that
 		 */
 		lws_ss_destroy(&ss_whoami);
+		if (ss_vmtoken)
+			lws_ss_destroy(&ss_vmtoken);
 		lws_state_transition_steps(
 			lws_system_get_state_manager(builder.context),
 			LWS_SYSTATE_OPERATIONAL);

@@ -452,10 +452,13 @@ bail:
  * platform, on any open event, should go next and why, see s-plan.c.  If the
  * plan has nothing for the platform, the newest event with something
  * startable on it is tried, oldest-first within it.
+ *
+ * only, if not NULL or empty, is the one event the builder may be given
+ * tasks from, because it's in a VM that's for that event, see s-vm.c.
  */
 static const sai_task_t *
 sais_task_pending(struct vhd *vhd, struct pss *pss, sai_plat_t *cb,
-		  const char *platform)
+		  const char *platform, const char *only)
 {
 	char esc_plat[96], esc_bname[128], pf[512];
 	struct lwsac *ac = NULL;
@@ -502,6 +505,9 @@ sais_task_pending(struct vhd *vhd, struct pss *pss, sai_plat_t *cb,
 		sai_event_t *e = lws_container_of(p, sai_event_t, list);
 		lws_dll2_owner_t owner;
 		sqlite3 *pdb = NULL;
+
+		if (only && only[0] && strcmp(e->uuid, only))
+			continue;
 
 		if (sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
 				      vhd->sqlite3_path_lhs, e->uuid, 0, &pdb))
@@ -553,7 +559,7 @@ sais_task_pending(struct vhd *vhd, struct pss *pss, sai_plat_t *cb,
 
 	/* what the plan says should go next on this platform */
 
-	if (!sais_plan_next_task(vhd, pss, cb, platform)) {
+	if (!sais_plan_next_task(vhd, pss, cb, platform, only)) {
 		lwsac_free(&ac);
 
 		return &pss->alloc_task;
@@ -563,6 +569,9 @@ sais_task_pending(struct vhd *vhd, struct pss *pss, sai_plat_t *cb,
 
 	lws_start_foreach_dll(struct lws_dll2 *, p, o.head) {
 		sai_event_t *e = lws_container_of(p, sai_event_t, list);
+
+		if (only && only[0] && strcmp(e->uuid, only))
+			continue;
 
 		n = sais_task_pending_on_event(vhd, pss, e, esc_plat,
 					       esc_bname);
@@ -592,8 +601,33 @@ bail:
  * return 0.
  */
 
+/*
+ * Note how many of the platform's unmet tasks are the event's: a VM that's
+ * for one event is no use to another's, and sai-virt has to know whose the
+ * unmet tasks are to know if the VMs it has will take them, see s-vm.c
+ */
+
+static void
+sais_pending_plat_add_event(struct vhd *vhd, sais_plat_t *pl, const char *event,
+			    int unmet)
+{
+	sai_pending_event_t *e;
+
+	if (!event || !event[0] || unmet <= 0)
+		return;
+
+	e = lwsac_use_zero(&vhd->ac_plats, sizeof(*e), 512);
+	if (!e)
+		return;
+
+	lws_strncpy(e->event, event, sizeof(e->event));
+	e->unmet = (unsigned int)unmet;
+	lws_dll2_add_tail(&e->list, &pl->events);
+}
+
 static int
-sais_find_or_add_pending_plat(struct vhd *vhd, const char *name, int count, int unmet)
+sais_find_or_add_pending_plat(struct vhd *vhd, const char *name, int count,
+			      int unmet, const char *event)
 {
 	sais_plat_t *sp;
 
@@ -603,6 +637,7 @@ sais_find_or_add_pending_plat(struct vhd *vhd, const char *name, int count, int 
 		if (!strcmp(pl->plat, name)) {
 			pl->pending_count += count;
 			pl->unmet_count += unmet;
+			sais_pending_plat_add_event(vhd, pl, event, unmet);
 			return 1;
 		}
 
@@ -618,6 +653,7 @@ sais_find_or_add_pending_plat(struct vhd *vhd, const char *name, int count, int 
 	sp->unmet_count = unmet;
 
 	lws_dll2_add_tail(&sp->list, &vhd->pending_plats);
+	sais_pending_plat_add_event(vhd, sp, event, unmet);
 
 	return 0;
 }
@@ -625,7 +661,7 @@ sais_find_or_add_pending_plat(struct vhd *vhd, const char *name, int count, int 
 void
 sais_add_pending_plat(struct vhd *vhd, const char *name, int count, int unmet)
 {
-	sais_find_or_add_pending_plat(vhd, name, count, unmet);
+	sais_find_or_add_pending_plat(vhd, name, count, unmet, NULL);
 }
 
 /*
@@ -756,7 +792,8 @@ sais_platforms_with_tasks_pending_cb(lws_sorted_usec_list_t *sul)
 					sais_find_or_add_pending_plat(vhd,
 						(const char *)sqlite3_column_text(sm, 0),
 						sqlite3_column_int(sm, 1),
-						sqlite3_column_int(sm, 2));
+						sqlite3_column_int(sm, 2),
+						e->uuid);
 			} while (n == SQLITE_ROW);
 
 			sqlite3_reset(sm);
@@ -821,9 +858,9 @@ sais_platforms_with_tasks_pending_cb(lws_sorted_usec_list_t *sul)
 		sai_shell_session_t *sh = lws_container_of(p_sh, sai_shell_session_t, list);
 		const char *plat = strchr(sh->builder_name, '.');
 		if (plat)
-			sais_find_or_add_pending_plat(vhd, plat + 1, 1, 1);
+			sais_find_or_add_pending_plat(vhd, plat + 1, 1, 1, NULL);
 		else
-			sais_find_or_add_pending_plat(vhd, sh->builder_name, 1, 1);
+			sais_find_or_add_pending_plat(vhd, sh->builder_name, 1, 1, NULL);
 	} lws_end_foreach_dll(p_sh);
 
 	sais_notify_all_sai_power(vhd);
@@ -877,9 +914,22 @@ sais_allocate_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 		   const char *platform_name)
 {
 	const sai_task_t *task_template;
+	sai_virt_vm_t *vm;
+	char gone;
 
 	if (sp->busy) {
 		lwsl_wsi_warn(pss->wsi, "::::::::::::: ABORTING task alloc due to BUSY on %s", sp->name);
+		return 1;
+	}
+
+	/*
+	 * In a VM that's held to one event, see s-vm.c?  One sai-virt has
+	 * stopped listing is destroyed, or about to be: nothing more for it.
+	 */
+	vm = sais_vm_of_plat(vhd, sp, &gone);
+	if (gone) {
+		lwsl_wsi_info(pss->wsi, "not offering %s a task: its VM is "
+			      "gone", sp->name);
 		return 1;
 	}
 
@@ -909,15 +959,28 @@ sais_allocate_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 	 * Look for a task for this platform, on any event that needs building
 	 */
 
-	task_template = sais_task_pending(vhd, pss, sp, platform_name);
+	task_template = sais_task_pending(vhd, pss, sp, platform_name,
+					  vm ? vm->event : NULL);
 	if (!task_template) {
 		lwsl_info("%s: %s: can't identify pending task\n",
 			    __func__, sp->name);
+		/* a VM is for an event's real tasks, and nothing between them */
+		if (vm)
+			return 1;
 		/*
 		 * Nothing real for this builder platform to do... it may
 		 * be willing to spend the time on an idle task
 		 */
 		return sais_idle_allocate(vhd, pss, sp);
+	}
+
+	/* whatever chose it, a VM gets nothing from outside its event */
+	if (vm && vm->event[0] &&
+	    strncmp(task_template->uuid, vm->event, 32)) {
+		lwsl_wsi_err(pss->wsi, "not offering %s task %s: its VM is "
+			     "for event %s", sp->name, task_template->uuid,
+			     vm->event);
+		return 1;
 	}
 
 	/*
@@ -940,6 +1003,10 @@ sais_allocate_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 	 */
 
 	sais_bind_task_to_builder(vhd, sp->name, sp->name, task_template->uuid);
+
+	/* its first: the VM is for this task's event from here on */
+	if (vm)
+		sais_vm_bind(vhd, vm, task_template->uuid);
 
 	lwsl_info("%s: %s: task %s found for %s\n", __func__,
 		    platform_name, task_template->uuid, sp->name);

@@ -280,6 +280,9 @@ saiv_libvirt_adopt(struct sai_virt *virt, saiv_plat_t *vp, const char *name,
 	lws_dll2_add_tail(&vm->list, &vp->vm_owner);
 	virt->running_vms++;
 
+	/* which instance it is, and what it's for, as we left it */
+	saiv_vm_token_load(vm);
+
 	lws_sul_schedule(virt->context, 0, &vm->sul_timeout,
 			 saiv_vm_timeout_cb, SAIV_VM_FIRST_CONTACT_US);
 

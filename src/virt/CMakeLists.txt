@@ -10,6 +10,7 @@ if (VIRT_LIB_PATH)
 		v-ws-server.c
 		v-libvirt.c
 		v-http-api.c
+		v-token.c
 		v-conf.c
 		../common/c-utils.c
 		../common/c-fleetlog.c

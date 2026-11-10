@@ -54,7 +54,11 @@ saiv_vm_reap(saiv_vm_t *vm, const char *why)
 	lws_sul_cancel(&vm->sul_destroy);
 	lws_dll2_remove(&vm->list);
 	virt.running_vms--;
+	saiv_vm_token_forget(vm);
 	free(vm);
+
+	/* its token is no good to anybody now */
+	saiv_vms_tell_servers();
 }
 
 void
@@ -278,7 +282,7 @@ saiv_note_vms_with_work(const sai_platform_pending_tasks_t *pt)
 static int
 saiv_plat_demand(const sai_platform_pending_task_t *t, saiv_plat_t **pvp)
 {
-	int uncommitted = 0;
+	int uncommitted = 0, need = 0, attributed = 0;
 
 	*pvp = NULL;
 
@@ -299,15 +303,59 @@ saiv_plat_demand(const sai_platform_pending_task_t *t, saiv_plat_t **pvp)
 	    lws_now_usecs() < (*pvp)->hold_until_us)
 		return 0;
 
+	if (!t->events.head) {
+		/* a sai-server from before it said whose the tasks are */
+		lws_start_foreach_dll(struct lws_dll2 *, v,
+				      (*pvp)->vm_owner.head) {
+			saiv_vm_t *vm = lws_container_of(v, saiv_vm_t, list);
+
+			if (!saiv_vm_is_busy(vm, t))
+				uncommitted++;
+
+		} lws_end_foreach_dll(v);
+
+		return (int)t->unmet - uncommitted;
+	}
+
+	/*
+	 * A VM is for one event once sai-server has given it a task, see
+	 * v-token.c, so one that's free only takes what's unmet of its own
+	 * event.  One that has no event yet takes anything.
+	 */
+
+	lws_start_foreach_dll(struct lws_dll2 *, e, t->events.head) {
+		const sai_pending_event_t *pe = lws_container_of(e,
+						sai_pending_event_t, list);
+		int theirs = 0;
+
+		lws_start_foreach_dll(struct lws_dll2 *, v,
+				      (*pvp)->vm_owner.head) {
+			saiv_vm_t *vm = lws_container_of(v, saiv_vm_t, list);
+
+			if (!saiv_vm_is_busy(vm, t) &&
+			    !strcmp(vm->event, pe->event))
+				theirs++;
+
+		} lws_end_foreach_dll(v);
+
+		attributed += (int)pe->unmet;
+		if ((int)pe->unmet > theirs)
+			need += (int)pe->unmet - theirs;
+	} lws_end_foreach_dll(e);
+
+	/* what's unmet and isn't any event's: idle tasks, shells */
+	if ((int)t->unmet > attributed)
+		need += (int)t->unmet - attributed;
+
 	lws_start_foreach_dll(struct lws_dll2 *, v, (*pvp)->vm_owner.head) {
 		saiv_vm_t *vm = lws_container_of(v, saiv_vm_t, list);
 
-		if (!saiv_vm_is_busy(vm, t))
+		if (!saiv_vm_is_busy(vm, t) && !vm->event[0])
 			uncommitted++;
 
 	} lws_end_foreach_dll(v);
 
-	return (int)t->unmet - uncommitted;
+	return need - uncommitted;
 }
 
 void
@@ -390,14 +438,19 @@ saiv_try_spawn(void)
 
 				virt.running_vms++;
 				winner->wait_magnification = 0;
+				/* which instance of the name it is, see v-token.c */
+				saiv_vm_token_new(vm);
 				if (virt.ops->spawn(&virt, vm)) {
 					/* saiv_watch_cb() will try again */
 					lwsl_err("%s: Failed to spawn VM %s\n", __func__, vm->name);
 					lws_dll2_remove(&vm->list);
+					saiv_vm_token_forget(vm);
 					free(vm);
 					virt.running_vms--;
 					break;
 				}
+
+				saiv_vms_tell_servers();
 
 				/* Clean up if it never connects and terminates itself */
 				lws_sul_schedule(virt.context, 0, &vm->sul_timeout,
@@ -487,6 +540,7 @@ saiv_server_rx(void *userobj, const uint8_t *buf, size_t len, int flags)
 		g->a.ac = NULL;
 
 		saiv_note_vms_with_work(pt);
+		saiv_vms_note_events(pt);
 		saiv_try_spawn();
 	}
 
@@ -577,10 +631,15 @@ saiv_server_state(void *userobj, void *sh, lws_ss_constate_t state,
 					      LWS_ARRAY_SIZE(lsm_schema_power_managed_builders),
 					      &pmb);
 		lwsac_free(&ac);
+
+		/* and the VMs we have, see v-token.c */
+		g->connected = 1;
+		saiv_vms_tell_server(g);
 		break;
 
 	case LWSSSCS_DISCONNECTED:
 		lwsl_notice("%s: Disconnected\n", __func__);
+		g->connected = 0;
 		lws_buflist_destroy_all_segments(&g->bl_tx);
 		/* a message cut off by the disconnection is not coming back */
 		lwsac_free(&g->a.ac);

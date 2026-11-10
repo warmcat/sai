@@ -86,6 +86,9 @@ sais_power_rx(struct vhd *vhd, struct pss *pss, uint8_t *buf,
 		LSM_SCHEMA(sai_pcon_energy_report_t, NULL, /* Use correct struct/map */
 			   lsm_pcon_energy_report,
 			   "com.warmcat.sai.pcon_energy"),
+		/* the VMs a sai-virt has, see s-vm.c */
+		LSM_SCHEMA(sai_virt_vms_t, NULL, lsm_virt_vms,
+			   SAI_VIRT_VMS_SCHEMA),
 	};
 	int n;
 
@@ -293,6 +296,10 @@ passthru:
 		if (n == LEJP_CONTINUE)
 			return 0;
 
+		break;
+	case 4: /* com.warmcat.sai.virt.vms */
+		sais_vm_list_rx(vhd, (const sai_virt_vms_t *)a->dest);
+		lws_buflist_destroy_all_segments(&pss->power_rx_cache);
 		break;
 	default:
 		lwsl_warn("%s: unknown schema\n", __func__);
@@ -503,9 +510,43 @@ sais_power_tx(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t bl)
 					}
 				} lws_end_foreach_dll(pb);
 
+				/* how much of what's unmet is each event's */
+				lws_start_foreach_dll(struct lws_dll2 *, pe,
+						      pl->events.head) {
+					sai_pending_event_t *e = lws_container_of(pe,
+							sai_pending_event_t, list),
+						*e1 = lwsac_use_zero(&ac,
+							sizeof(*e1), 1024);
+
+					if (e1) {
+						lws_strncpy(e1->event, e->event,
+							    sizeof(e1->event));
+						e1->unmet = e->unmet;
+						lws_dll2_add_tail(&e1->list,
+								  &ptask->events);
+					}
+				} lws_end_foreach_dll(pe);
+
 				lws_dll2_add_tail(&ptask->list, &pt.tasks);
 			}
 		} lws_end_foreach_dll(px1);
+
+		/* which event each VM is for; its token stays here */
+		lws_start_foreach_dll(struct lws_dll2 *, pv, vhd->vms.head) {
+			sai_virt_vm_t *vm = lws_container_of(pv, sai_virt_vm_t,
+							     list),
+				      *vm1 = lwsac_use_zero(&ac, sizeof(*vm1),
+							    1024);
+
+			if (vm1) {
+				lws_strncpy(vm1->name, vm->name,
+					    sizeof(vm1->name));
+				lws_strncpy(vm1->id, vm->id, sizeof(vm1->id));
+				lws_strncpy(vm1->event, vm->event,
+					    sizeof(vm1->event));
+				lws_dll2_add_tail(&vm1->list, &pt.vms);
+			}
+		} lws_end_foreach_dll(pv);
 
 		/*
 		 * The report grows with the backlog, an entry for each
