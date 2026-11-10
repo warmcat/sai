@@ -764,6 +764,27 @@ const lws_struct_map_t lsm_schema_pool_hello[] = {
 	LSM_SCHEMA	(sai_pool_hello_t, NULL, lsm_pool_hello, SAI_POOL_SCHEMA),
 };
 
+/* builder -> server: the same hello, to fetch a task's inputs */
+
+const lws_struct_map_t lsm_schema_inputs_hello[] = {
+	LSM_SCHEMA	(sai_pool_hello_t, NULL, lsm_pool_hello,
+			 SAI_INPUTS_SCHEMA),
+};
+
+/* server -> builder: an input that follows, or the end of them */
+
+const lws_struct_map_t lsm_input[] = {
+	LSM_CARRAY	(sai_input_t, name,		"name"),
+	LSM_CARRAY	(sai_input_t, err,		"err"),
+	LSM_UNSIGNED	(sai_input_t, len,		"len"),
+	LSM_SIGNED	(sai_input_t, count,		"count"),
+	LSM_SIGNED	(sai_input_t, end,		"end"),
+};
+
+const lws_struct_map_t lsm_schema_input[] = {
+	LSM_SCHEMA	(sai_input_t, NULL, lsm_input, SAI_INPUT_SCHEMA),
+};
+
 /* browser -> sai-web -> sai-server */
 
 const lws_struct_map_t lsm_findingset[] = {

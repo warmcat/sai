@@ -93,6 +93,8 @@ static const lws_struct_map_t lsm_schema_map_ba[] = {
 						"com.warmcat.sai.active_shells"),
 	LSM_SCHEMA	(sai_pool_hello_t, NULL, lsm_pool_hello,
 						SAI_POOL_SCHEMA),
+	LSM_SCHEMA	(sai_pool_hello_t, NULL, lsm_pool_hello,
+						SAI_INPUTS_SCHEMA),
 };
 
 enum {
@@ -106,6 +108,7 @@ enum {
 	SAIM_WSSCH_BUILDER_PTYDATA,
 	SAIM_WSSCH_BUILDER_ACTIVE_SHELLS,
 	SAIM_WSSCH_BUILDER_POOL_HELLO,
+	SAIM_WSSCH_BUILDER_INPUTS_HELLO,
 };
 
 static void
@@ -761,6 +764,8 @@ sais_conn_closed_log(struct vhd *vhd, struct pss *pss, struct lws *wsi)
 		lws_strncpy(kind, "power link", sizeof(kind));
 	else if (pss->pool)
 		lws_strncpy(kind, "pool sync", sizeof(kind));
+	else if (pss->inputs)
+		lws_strncpy(kind, "inputs fetch", sizeof(kind));
 	else if (pss->pdb_artifact || pss->blob_artifact ||
 		 pss->artifact_length)
 		lws_strncpy(kind, "artifact upload", sizeof(kind));
@@ -1410,6 +1415,10 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 		/* after its hello, a pool sync connection is binary records */
 		return sais_pool_rx(vhd, pss, buf, bl);
 
+	if (pss->inputs)
+		/* after its hello, the builder has nothing more to say */
+		return 0;
+
 	if (pss->bulk_binary_data) {
 		lwsl_info("%s: bulk %d\n", __func__, (int)bl);
 		m = (int)bl;
@@ -1906,6 +1915,21 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 
 			return sais_pool_rx(vhd, pss, buf + bl - (unsigned int)m,
 					    (size_t)m);
+
+		case SAIM_WSSCH_BUILDER_INPUTS_HELLO:
+			/*
+			 * This connection is for fetching the inputs of a task
+			 * that runs after another: from here on, we send
+			 */
+			n = sais_inputs_hello(vhd, pss,
+					      (sai_pool_hello_t *)pss->a.dest);
+			lwsac_free(&pss->a.ac);
+			if (n) {
+				sais_pss_drop_why(pss, "inputs hello refused");
+				return -1;
+			}
+
+			return 0;
 
 		case SAIM_WSSCH_BUILDER_ACTIVE_SHELLS:
 		{
@@ -2498,9 +2522,9 @@ sais_artifact_upload_end(struct vhd *vhd, struct pss *pss)
  * to send load reports.
  *
  * Only a link that registered platforms is a builder's main link that
- * understands this.  Pool syncs and artifact uploads come in on /builder too,
- * and a JSON message arriving in a pool sync's stream of binary records
- * breaks the sync.
+ * understands this.  Pool syncs, inputs fetches and artifact uploads come in
+ * on /builder too, and a JSON message arriving in a pool sync's stream of
+ * binary records breaks the sync.
  */
 
 void
@@ -2537,6 +2561,9 @@ sais_ws_json_tx_builder(struct vhd *vhd, struct pss *pss)
 
 	if (pss->pool)
 		return sais_pool_tx(vhd, pss);
+
+	if (pss->inputs)
+		return sais_inputs_tx(vhd, pss);
 
 	memset(&jb, 0, sizeof(jb));
 

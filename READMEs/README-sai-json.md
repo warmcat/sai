@@ -154,6 +154,25 @@ A casual task (see [README-adhoc-builds.md](README-adhoc-builds.md)) of a
 configuration that runs after another needs a casual task of that one queued
 on the branch first.
 
+##### Its inputs
+
+Before the first step of a task that runs after another, its builder fetches
+the artifacts (see below) of the task it runs after directly from sai-server,
+the same way artifacts are uploaded.  They're from that task's latest run, the
+one that succeeded, and if it uploaded the same name more than once, eg, after
+two of its steps, the last one.  The build steps find them in the dir named
+by `SAI_INPUTS_DIR`, with the names they had there.  Eg, above, if
+`mingw64-cross` packages its build with `cpack -G ZIP`, the first step unpacks
+it: on windows the steps run in a .bat, hence the `%%f`.
+
+The dir is in the task's job dir, beside its checkout rather than in it, and
+is fetched afresh for each run of the task.  It only appears once everything
+has arrived, and if it can't be fetched, after a couple of tries, the task
+fails saying why.  Artifact names that aren't plain, eg, starting with a `.`,
+or that windows can't have as a file name, aren't fetched.
+
+Older builders don't know to fetch them, and run the task without them.
+
 #### idle
 
 A configuration can also ask for idle tasks, eg for long-running fuzzing, with

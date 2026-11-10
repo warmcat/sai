@@ -190,6 +190,23 @@ static const char * const default_ss_policy =
 			"]"
 		"}},"
 		/*
+		 * Ephemeral connections to the same server fetching the
+		 * artifacts of the task a task runs after, see b-inputs.c
+		 */
+		"{\"sai_inputs\": {"
+			"\"endpoint\":"		"\"${url}\","
+			"\"port\":"		"443,"
+			"\"protocol\":"		"\"ws\","
+			"\"ws_subprotocol\":"	"\"com-warmcat-sai\","
+			"\"http_url\":"		"\"\"," /* filled in by url */
+			"\"tls\":"		"true,"
+			"\"opportunistic\":"	"true,"
+			"\"retry\":"		"\"default\","
+			"\"metadata\": ["
+				"{\"url\": \"\"}"
+			"]"
+		"}},"
+		/*
 		 * Used to connect to sai-power to ask for power-off
 		 */
 		"{\"sai_power\": {"

@@ -1277,7 +1277,8 @@ saib_idletask_yield_all(void)
 
 			xns->idle_yield = 1;
 
-			if (saib_pool_waiter_abort(xns))
+			if (saib_pool_waiter_abort(xns) ||
+			    saib_inputs_abort(xns))
 				/* it hadn't started, waiting for its pool */
 				continue;
 
@@ -1430,6 +1431,8 @@ saib_task_destroy(struct sai_nspawn *ns)
 
 	/* sync what the task left in its pool, if it has one */
 	saib_pool_detach(ns);
+	/* stop fetching its inputs, if it still was */
+	saib_inputs_detach(ns);
 
 	/*
 	 * Any artifact uploads still referencing us must go first... their
@@ -2001,8 +2004,8 @@ saib_sul_task_cancel(struct lws_sorted_usec_list *sul)
 	char s[64];
 	int n;
 
-	if (saib_pool_waiter_abort(ns))
-		/* it never started, it was waiting for its pool */
+	if (saib_pool_waiter_abort(ns) || saib_inputs_abort(ns))
+		/* it never started, it was waiting for its pool or inputs */
 		return;
 
 	if (!ns->op || !ns->op->lsp)
@@ -2463,11 +2466,17 @@ saib_consider_allocating_task(struct sai_plat_server *spm, lws_struct_args_t *a,
 		goto bail;
 
 	/*
-	 * If the task has a pool we haven't pulled lately, the step is spawned
-	 * once we did (or gave up), see b-pool.c
+	 * If it's the first step of a task that runs after another, the step
+	 * is spawned once we fetched that one's artifacts, see b-inputs.c.
+	 * If the task has a pool we haven't pulled lately, it's spawned once
+	 * we did (or gave up), see b-pool.c
 	 */
 
-	if (!saib_pool_defer_spawn(ns) && saib_spawn_script(ns)) {
+	n = saib_inputs_defer_spawn(ns);
+	if (n < 0)
+		goto bail;
+
+	if (!n && !saib_pool_defer_spawn(ns) && saib_spawn_script(ns)) {
 		lwsl_err("%s: saib_spawn_script failed\n", __func__);
 		goto bail;
 	}

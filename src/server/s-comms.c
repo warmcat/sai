@@ -828,6 +828,7 @@ s_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 		sais_conn_closed_log(vhd, pss, wsi);
 
 		sais_pool_session_destroy(pss);
+		sais_inputs_session_destroy(pss->vhd, pss);
 
 		/* remove pss from vhd->builders (active connection list) */
 		lws_dll2_remove(&pss->same);

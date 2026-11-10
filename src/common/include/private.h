@@ -406,6 +406,14 @@ struct sai_nspawn {
 	struct saib_pool		*pool;
 	lws_dll2_t			pool_wait_list;
 
+	/*
+	 * builder: fetching the artifacts of the task this one runs after,
+	 * before its first step, see b-inputs.c
+	 */
+	struct lws_ss_handle		*inputs_ss;
+	lws_sorted_usec_list_t		sul_inputs;
+	uint8_t				inputs_tries;
+
 	sai_plat_t			*sp; /* the sai_plat */
 	struct sai_plat_server		*spm; /* the sai plat / server with the ss / wsi */
 
@@ -462,6 +470,7 @@ struct sai_nspawn {
 	uint8_t				erase_on_destroy:1; /* sai_cancel_t erase */
 	uint8_t				reap_cb_called:1;
 	uint8_t				destroying:1;
+	uint8_t				inputs_wait:1; /* step waits for inputs */
 };
 
 /*
@@ -1670,6 +1679,39 @@ typedef struct sai_pool_rec_hdr {
 
 extern const lws_struct_map_t lsm_pool_hello[2], lsm_schema_pool_hello[1],
 				lsm_findingset[4];
+
+/*
+ * Inputs: the builder of a task whose configuration runs "after" another
+ * fetches the artifacts of the task it ran after, before its first step.  See
+ * READMEs/README-sai-json.md.
+ *
+ * Like a pool sync, the builder opens a connection to sai-server's /builder
+ * endpoint for it, proves the link key, then sends the same task + upload
+ * nonce hello as a pool sync, but with SAI_INPUTS_SCHEMA: it's its own task's,
+ * the server decides whose artifacts it gets from that.  After that only the
+ * server sends: for each artifact, a sai_input_t JSON message with its name
+ * and length, then that many bytes in binary messages; then a last sai_input_t
+ * with end set, saying how many it sent, or why it couldn't.
+ */
+
+#define SAI_INPUTS_SCHEMA	"com.warmcat.sai.inputs"
+#define SAI_INPUT_SCHEMA	"com.warmcat.sai.input"
+
+typedef struct sai_input {
+	lws_dll2_t			list;	/* not used, for schema mapping */
+	char				name[65];
+	char				err[128];
+	uint64_t			len;
+	int				count;
+	int				end;
+} sai_input_t;
+
+extern const lws_struct_map_t lsm_schema_inputs_hello[1], lsm_input[5],
+				lsm_schema_input[1];
+
+/* an artifact name that's safe to be a file name on any builder */
+int
+sai_input_name_ok(const char *name);
 
 /*
  * Fleet logs, see READMEs/README-logs.md.

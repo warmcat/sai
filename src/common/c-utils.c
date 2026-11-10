@@ -199,6 +199,62 @@ sai_artifacts_list_safe(const char *list)
 }
 
 /*
+ * An artifact's name, as the producing builder named it, becomes a file name
+ * on the builder of a task that runs after it, which may be windows.  It has
+ * to be one plain path component that's fine everywhere: no separators,
+ * drive colons or anything else special, and not hidden, "." or "..".
+ * Windows also drops a trailing '.', and won't make a file whose name before
+ * any '.' is a device, eg, "nul.zip".
+ */
+int
+sai_input_name_ok(const char *name)
+{
+	static const char * const dev[] = { "con", "prn", "aux", "nul" };
+	const char *dot;
+	size_t n = 0, stem;
+	char lc[4];
+
+	if (!name || !name[0] || name[0] == '.')
+		return 0;
+
+	while (name[n]) {
+		char c = name[n];
+
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		      (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+		      c == '.' || c == '+'))
+			return 0;
+		if (++n > 64)
+			return 0;
+	}
+
+	if (name[n - 1] == '.')
+		return 0;
+
+	dot = strchr(name, '.');
+	stem = dot ? lws_ptr_diff_size_t(dot, name) : n;
+	if (stem != 3 && stem != 4)
+		return 1;
+
+	for (n = 0; n < 3; n++)
+		lc[n] = (char)((name[n] >= 'A' && name[n] <= 'Z') ?
+					name[n] + ('a' - 'A') : name[n]);
+	lc[3] = '\0';
+
+	if (stem == 3) {
+		for (n = 0; n < LWS_ARRAY_SIZE(dev); n++)
+			if (!strcmp(lc, dev[n]))
+				return 0;
+
+		return 1;
+	}
+
+	/* COM1 - COM9, LPT1 - LPT9 */
+	return !((!strcmp(lc, "com") || !strcmp(lc, "lpt")) &&
+		 name[3] >= '1' && name[3] <= '9');
+}
+
+/*
  * Returns nonzero if s contains any byte that is dangerous to interpolate into
  * a shell context: the shell metacharacters ` $ ; | & < > ( ) \ and the quote
  * characters, plus glob chars, any control byte (< 0x20) or DEL.  Used to gate

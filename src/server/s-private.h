@@ -173,6 +173,8 @@ struct vhd;
 
 /* a pool sync connection's state, see s-pool.c */
 typedef struct sais_pool_session sais_pool_session_t;
+/* an inputs fetch connection's state, see s-inputs.c */
+typedef struct sais_inputs_session sais_inputs_session_t;
 
 /* an open pool db, shared by everything using it, see s-pool.c */
 typedef struct sais_pool_db {
@@ -201,6 +203,7 @@ struct pss {
 	sqlite3_blob		*blob_artifact;
 
 	sais_pool_session_t	*pool; /* it's a pool sync connection */
+	sais_inputs_session_t	*inputs; /* it's an inputs fetch connection */
 
 	lws_dll2_owner_t	platform_owner; /* sai_platform_t builder offers */
 	lws_dll2_owner_t	task_cancel_owner; /* sai_platform_t builder offers */
@@ -524,6 +527,7 @@ struct vhd {
 	/* pools, see s-pool.c */
 	lws_dll2_owner_t	pool_dbs; /* sais_pool_db_t, open pool dbs */
 	lws_dll2_owner_t	pool_conns; /* pss of pool sync connections */
+	lws_dll2_owner_t	inputs_conns; /* pss of inputs fetches */
 
 	/* idle tasks, see s-idle.c */
 	lws_dll2_owner_t	idle_budgets; /* sais_idle_budget_t */
@@ -712,6 +716,18 @@ sais_task_gate_reset_after(struct vhd *vhd, const char *task_uuid, int fresh);
 
 int
 sais_task_gates_resolve(struct vhd *vhd, const char *event_uuid);
+
+/* fetching a gated task's inputs, see s-inputs.c */
+
+int
+sais_inputs_hello(struct vhd *vhd, struct pss *pss,
+		  const sai_pool_hello_t *hello);
+
+int
+sais_inputs_tx(struct vhd *vhd, struct pss *pss);
+
+void
+sais_inputs_session_destroy(struct vhd *vhd, struct pss *pss);
 
 int
 sais_bind_task_to_builder(struct vhd *vhd, const char *builder_name,

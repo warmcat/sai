@@ -386,7 +386,7 @@ struct ws_capture_chunk {
 
 extern struct sai_builder builder;
 extern const lws_ss_info_t ssi_sai_builder, ssi_sai_mirror, ssi_sai_artifact,
-			   ssi_sai_pool;
+			   ssi_sai_pool, ssi_sai_inputs;
 extern const struct lws_protocols protocol_com_warmcat_sai;
 int
 saib_config_global(struct sai_builder *builder, const char *d);
@@ -536,6 +536,20 @@ saib_pool_env(struct sai_nspawn *ns, char *buf, size_t len);
 
 int
 saib_pool_busy(void);
+
+/* b-inputs.c */
+
+int
+saib_inputs_defer_spawn(struct sai_nspawn *ns);
+
+int
+saib_inputs_abort(struct sai_nspawn *ns);
+
+void
+saib_inputs_detach(struct sai_nspawn *ns);
+
+void
+saib_inputs_env(struct sai_nspawn *ns, char *buf, size_t len);
 
 int
 saib_env_add(sai_plat_t *sp, struct lwsac **ac, const char *name,

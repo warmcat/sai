@@ -794,7 +794,8 @@ saib_spawn_script(struct sai_nspawn *ns)
 		"/bin/ps",
 		NULL
 	};
-	char one_step[4096], idle_env[64], pool_env[1024];
+	char one_step[4096], idle_env[64], task_env[2048];
+	size_t tel;
 	char st[8192];
 	unsigned int timeout_secs;
 	int fd, n;
@@ -850,8 +851,13 @@ saib_spawn_script(struct sai_nspawn *ns)
 	 * whatever it does in the time.  We stop it anyway if it goes on much
 	 * longer than that.
 	 */
-	/* where the task's pool is, if it has one, see b-pool.c */
-	saib_pool_env(ns, pool_env, sizeof(pool_env));
+	/*
+	 * where the task's pool is, if it has one, see b-pool.c, and its
+	 * inputs, if it runs after another task, see b-inputs.c
+	 */
+	saib_pool_env(ns, task_env, sizeof(task_env));
+	tel = strlen(task_env);
+	saib_inputs_env(ns, task_env + tel, sizeof(task_env) - tel);
 
 	idle_env[0] = '\0';
 	timeout_secs = builder.build_timeout_secs;
@@ -876,7 +882,7 @@ saib_spawn_script(struct sai_nspawn *ns)
 			 ns->task->parallel ? ns->task->parallel : 1,
 			 respath, ns->slp_control.sockpath,
 			 ns->slp[0].sockpath, ns->slp[1].sockpath, idle_env,
-			 pool_env, builder.home,
+			 task_env, builder.home,
                         ns->inp, ns->task->build_step > 1 ? "\\src" : "",
                         one_step);
 #else
@@ -900,7 +906,7 @@ saib_spawn_script(struct sai_nspawn *ns)
 			 ns->task->parallel ? ns->task->parallel : 1,
 			 respath, ns->slp_control.sockpath,
 			 ns->slp[0].sockpath, ns->slp[1].sockpath, idle_env,
-			 pool_env, builder.home, one_step);
+			 task_env, builder.home, one_step);
 #endif
 
 	/* but from the script's pov, it's chrooted at /home/sai */
