@@ -385,6 +385,12 @@ img.bico {
 	opacity:1;
 }
 
+/* a task waiting for the one it runs after to succeed */
+.taskstate12 {
+	color:#000000;
+	opacity:0.35;
+}
+
 /* an idle task's slice that the builder stopped, eg, for real work */
 .taskstate11 {
 	background:#b0c4de;

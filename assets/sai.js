@@ -2206,6 +2206,7 @@ function sai_tt_state_rank(state)
 {
 	switch (state) {
 	case 8:  return 0; /* not ready */
+	case 12: return 0; /* gated, runs after another task */
 	case 0:  return 1; /* waiting */
 	case 1:  return 2; /* passed to builder */
 	case 10: return 3; /* paused */
@@ -2505,6 +2506,7 @@ function sai_tt_step_html(t)
 	case 8:  return "not ready";
 	case 10: return "paused" + at;
 	case 11: return "yielded";
+	case 12: return "after " + san(t.after_name ? t.after_name : "?");
 	}
 
 	return "state " + t.state;
