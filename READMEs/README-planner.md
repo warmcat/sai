@@ -247,7 +247,11 @@ appetite, so either the machine covers every appetite on it or every step gets
 the same fraction of its own. That is what lets the load go well past the core
 count: a git step waiting on the network, or a test suite sleeping on a
 socket, asks for little and leaves the rest to the compile beside it, and the
-compile is admitted on the strength of it.  The server keeps account of what
+compile is admitted on the strength of it.  And what the machine delivers
+is never taken as less than what the steps on it can use, up to the cores it
+has: a load's rows mostly come from steps that wanted as many cores as they
+counted, and a test suite that counts 1 and keeps two cores busy isn't held to
+one of them on a machine with six standing idle.  The server keeps account of what
 each running step has had of its share, so it knows how much of its work is
 left.
 
@@ -315,7 +319,12 @@ runs, and isn't held at all.  Nor is a `SAI_PARALLEL` scored at which a step
 already running, with what it has left to do at the share it would have left,
 couldn't finish inside three quarters of its limit: what a step was given when
 it started is kept when others arrive, and since that guards a hard limit it
-is judged on the shares now, not on the run on.  A step's first run here,
+is judged on the shares now, not on the run on.  That is only for a start
+that takes some of the running step's share, more than 1% of it: one that
+takes nothing from it isn't held however late the step is running, since
+holding it wouldn't finish the step any sooner, and a make that was going to
+take 28 minutes on one core whatever happened once kept rv2's other seven
+cores, and everything waiting for them, idle for 16 of those.  A step's first run here,
 whose work isn't known, isn't started on less than a core, or half the
 machine's capacity when that's less, since it would only time out, and is
 scored by what the machine gets done, since its finish can't be.  Each of
@@ -323,6 +332,16 @@ these waits for the load to fall, so none of them holds a step back from a
 machine with no real load, where it can't.  A machine with nothing measured on
 it carries a load of 4 until a row lands, and a machine that ran out of memory
 or timed steps out at a load isn't put there again, see below.
+
+A step that could start now, but only at less `SAI_PARALLEL` than there'd be
+room for once something leaves, because the machine is near the most it may
+carry, is run on both ways: started now with what fits, and started at each
+wider `SAI_PARALLEL` at the moment the run on says there'd be room for it and
+the machine would get as much done with it on.  It waits when that has
+everything done 5% sooner.  The make above is how that was learned: it was
+started at `SAI_PARALLEL=1` in the last unit of a load of 17, three minutes
+before the cmakes beside it finished and left room for 3 or 4, and was
+predicted to take 23 minutes and took 28, where its siblings took 8 to 12.
 
 Nothing is ever run alone to be measured, and no machine is held: a step
 that waits does so because every way of starting it would get less done,
@@ -345,6 +364,7 @@ planner: step 4: SAI_PARALLEL=8 (scales with it), rv2 load 8 -> 16, gets 2.8 of 
 planner: step 3: waits for rv2: at load 23 it would get 0.3 cores of work at SAI_PARALLEL=1 and take 35:22min, the builder stops it at 30:00min
 planner: step 3: waits for rv2: starting this at SAI_PARALLEL=4 would leave a step that has run for 9:10min finishing at 26:40min of the 30:00min its builder allows
 planner: step 3: waits for rv2: load 6 is getting 5.8 cores of work from 7.9 busy, starting this at SAI_PARALLEL=2 would make it 5.5
+planner: step 4: waits for rv2: load 16 of up to 17 has room for SAI_PARALLEL=1, done in 23:33min; waiting for room for SAI_PARALLEL=3 has it done in 9:40min
 planner: step 5: from this, rv2 is seen keeping 8.3 cores busy
 planner: step 5: from this, rv2 is allowed up to 17
 planner: step 4: from this, rv2 is seen getting 5.1 cores of work done at load 24, against 8.2 at load 12: allowing up to 16 from now
