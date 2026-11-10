@@ -1414,7 +1414,7 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 	struct sais_plan_sharer s[SAIS_PLAN_SHARERS], victim;
 	int load, all, with, wait_rate = 0, best_rate = -1, best_r = -1,
 	    best_share = 0, best_own = 0, n, i, lo = 0, hi = 0, probe_r = -1,
-	    cands = 0, fits = 0, slow_r = -1, slow_share = 0, thin_r = -1,
+	    fits = 0, slow_r = -1, slow_share = 0, thin_r = -1,
 	    thin_share = 0, victim_r = -1, thrash_r = -1, thrash_rate = 0,
 	    low_r = -1;
 	char *key = plan->key, *sh = plan->step_hash, d1[24], d2[24], d3[24],
@@ -1709,7 +1709,6 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 		}
 
 scored:
-		cands++;
 		if (low_r < 0) {
 			low_r		= i;
 			low_wall	= wall;
