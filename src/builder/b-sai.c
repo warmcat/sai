@@ -878,6 +878,15 @@ saib_app_run(int argc, const char **argv)
 		lwsl_notice("%s: one-shot mode enabled (single task ephemeral VM)\n", __func__);
 	}
 
+	/*
+	 * Given both, -O is what happens: the VM is locked to the one task it
+	 * takes, so it never gets to take another from the same event
+	 */
+	if (builder.one_shot_active && builder.event_affinity_active)
+		lwsl_warn("%s: -O and -E both given: -O wins, this VM builds "
+			  "one task and leaves.  Drop -O to have it build "
+			  "every task it can from one event\n", __func__);
+
 #if defined(__NetBSD__) || defined(__OpenBSD__)
 	if (lws_cmdline_option(argc, argv, "-D")) {
 		if (lws_daemonize("/var/run/sai_builder.pid"))

@@ -241,7 +241,12 @@ The builder conf, `/etc/sai/builder/conf`, points the builder at `sai-virt` on t
 * **link-key**: Since the image now contains the fleet secret, don't share the image, and keep the conf root-only (`sudo chmod 600 /etc/sai/builder/conf`).
 * Don't add `power_controller`, `power-on` or `power-off` settings, see 3.7.
 
-Install `/etc/systemd/system/sai-builder.service` like this.  `-O` makes it build one task and then have the VM destroyed (`-E` instead keeps it for further tasks from the same event).
+Install `/etc/systemd/system/sai-builder.service` like this.  Give it one of `-O` or `-E`, not both:
+
+* **-O**: the VM builds one task, and is then destroyed.  Every task pays for a VM to be cloned and booted, 25s or more between one task ending and the next starting in its place.
+* **-E**: the VM takes the first task it's offered, and from then on only tasks from that task's event, until none has come for 15s; then it's destroyed.  An event's tasks share VMs with each other, never with another event's, and the boot is paid for once per VM per event.
+
+If both are given, `-O` is what happens, and the builder says so in its log.
 
 Started with `-O` or `-E`, the builder does nothing until `sai-virt` has told it which VM it is: it doesn't connect to `sai-server` or take any task.  When you boot the basis VM yourself to maintain it, `sai-virt` doesn't know it, so its builder just keeps asking, with a warning in its log every minute or so, instead of building real tasks into the basis image.  `sudo systemctl stop sai-builder` quiets it.
 
