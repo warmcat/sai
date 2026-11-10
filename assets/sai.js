@@ -1175,7 +1175,7 @@ function aging()
 		clearTimeout(aging_timer);
 	aging_timer = window.setTimeout(aging, next * 1000);
 }
-var sai, jso, s, sai_arts = "";
+var sai, jso, s;
 
 function sai_plat_icon(plat, size)
 {
@@ -1236,8 +1236,8 @@ function sai_taskinfo_render(t, now_ut)
 		s += "<span class=\"ti5\"> " +
 		     agify(now_ut, t.t.started) + " ago, Dur: " +
 		     sai_tt_fmt_dur(sai_tt_dur_secs(t.t, now_ut)) +
-			"</span><div id=\"sai_arts\"></div><div id=\"metrics-summary-" + san(t.t.uuid) + "\"></div>";
-		sai_arts = "";
+			"</span><div id=\"sai_arts-" + san(t.t.uuid) +
+			"\"></div><div id=\"metrics-summary-" + san(t.t.uuid) + "\"></div>";
 	}
 
 	if (t.runs && t.runs.length >= 2) {
@@ -6582,15 +6582,22 @@ function ws_open_sai()
 			case "com-warmcat-sai-artifact":
 				console.log(jso);
 
-				sai_arts += "<div class=\"sai_arts\"><img src=\"artifact.svg\">&nbsp;<a href=\"/sai/artifacts/" +
-					san(jso.task_uuid) + "/" +
-					san(jso.artifact_down_nonce) + "/" +
-					san(jso.blob_filename) + "\">" +
-					san(jso.blob_filename) + "</a>&nbsp;" +
-					humanize(jso.len) + "B </div>";
+				/*
+				 * Any task's artifacts come after its taskinfo, to
+				 * every browser that gets that: they belong only in
+				 * the header of their own task, if it's shown, which
+				 * its taskinfo has just rendered afresh
+				 */
+				var arts_el = document.getElementById("sai_arts-" + jso.task_uuid);
 
-				if (document.getElementById("sai_arts"))
-					document.getElementById("sai_arts").innerHTML = sai_arts;
+				if (arts_el)
+					arts_el.insertAdjacentHTML("beforeend",
+						"<div class=\"sai_arts\"><img src=\"artifact.svg\">&nbsp;<a href=\"/sai/artifacts/" +
+						san(jso.task_uuid) + "/" +
+						san(jso.artifact_down_nonce) + "/" +
+						san(jso.blob_filename) + "\">" +
+						san(jso.blob_filename) + "</a>&nbsp;" +
+						humanize(jso.len) + "B </div>");
 
 				break;
 
