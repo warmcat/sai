@@ -259,6 +259,7 @@ struct pss {
 	lws_usec_t		us_established;
 	lws_usec_t		us_last_rx;
 	lws_usec_t		us_last_writeable;
+	lws_usec_t		us_last_sample; /* see s-samples.c */
 	uint64_t		rx_bytes;
 	uint32_t		rx_msgs;
 	uint32_t		writeables;
@@ -492,6 +493,8 @@ struct vhd {
 	const char		*sqlite3_path_lhs;
 	sqlite3			*pdb_metrics;
 	lws_sorted_usec_list_t	sul_metrics_migrate; /* see s-metrics.c */
+	sqlite3			*pdb_samples;	/* see s-samples.c */
+	lws_sorted_usec_list_t	sul_samples_prune;
 	lws_dll2_owner_t	hardware_owner; /* sais_hardware_t, s-hardware.c */
 	lws_dll2_owner_t	basis_owner;	/* sais_basis_t, s-hardware.c */
 
@@ -930,6 +933,17 @@ sais_metrics_row_task(struct vhd *vhd, const char *task_uuid,
 
 void
 sais_metrics_destroy(struct vhd *vhd);
+
+/* s-samples.c: the samples db, what machines and steps were measured doing */
+
+int
+sais_samples_db_init(struct vhd *vhd);
+
+void
+sais_sample_arrived(struct vhd *vhd, struct pss *pss, sai_sample_t *sample);
+
+void
+sais_samples_destroy(struct vhd *vhd);
 
 /* s-planner.c: decides how a step runs from its metrics */
 

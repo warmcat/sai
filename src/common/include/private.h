@@ -235,12 +235,97 @@ typedef struct sai_load_report {
 } sai_load_report_t;
 
 /*
+ * What a machine and the steps running on it did over the last few seconds.
+ *
+ * Its builder sends one every SAIB_SAMPLE_US while it has steps running, see
+ * b-sample.c, and sai-server keeps them, see s-samples.c.  They are what the
+ * machine itself counted, not what anything was expected to use: how much of
+ * its cpu was busy, and for each step, the cpu it burned, and how long it had
+ * something that wanted to run and couldn't, for want of a cpu, of io, or of
+ * memory.  So a step's samples in order are the shape of what it used over its
+ * run, and the machine's are how much of it the steps on it kept busy.
+ *
+ * Everything counted is the amount in the interval the sample covers, not a
+ * running total, so samples can be added up and a lost one is only a gap.
+ * "have" says which of it could be measured where it ran: without the bit,
+ * a 0 means nobody could say.
+ */
+
+#define SAI_SAMPLE_HAVE_CPU		(1 << 0) /* cpu time, or busy share */
+#define SAI_SAMPLE_HAVE_STALL		(1 << 1) /* the _stall_us and _full_us */
+#define SAI_SAMPLE_HAVE_IO		(1 << 2) /* rd_bytes, wr_bytes */
+#define SAI_SAMPLE_HAVE_MEM		(1 << 3) /* mem_bytes, or mem_*_kib */
+
+/* the most steps of one sample that are kept */
+#define SAI_SAMPLE_MAX_STEPS		64
+
+typedef struct sai_step_sample {
+	lws_dll2_t			list;
+	uint64_t			id;	/* sqlite's, autoincrement */
+	uint64_t			unix_ms; /* server: its sample's */
+	char				hardware[96]; /* server: its sample's */
+	char				task_uuid[65];
+	int				step;	/* from 1, as sai_build_metric_t */
+	int				parallel; /* the SAI_PARALLEL it has */
+	int				ms;	/* how much of its run this covers */
+	int				have;	/* SAI_SAMPLE_HAVE_ */
+	uint64_t			cpu_us;	/* cpu time it used */
+	/* how long something in it was held up for want of each */
+	uint64_t			cpu_stall_us;
+	uint64_t			io_stall_us;
+	uint64_t			mem_stall_us;
+	uint64_t			rd_bytes; /* read from, written to disk */
+	uint64_t			wr_bytes;
+	uint64_t			mem_bytes; /* charged to it at the end */
+} sai_step_sample_t;
+
+typedef struct sai_sample {
+	lws_dll2_t			list;
+	uint64_t			id;	/* sqlite's, autoincrement */
+	/*
+	 * When the interval ended, by sai-server's clock as the sample
+	 * arrived: a builder's clock isn't to be relied on
+	 */
+	uint64_t			unix_ms;
+	char				hardware[96]; /* server: sai_plat_t.hardware */
+	int				ms;	/* how long the interval was */
+	int				have;	/* SAI_SAMPLE_HAVE_ */
+	int				cores;
+	/* the share of all the cores' time spent each way, x1000 */
+	int				busy_x1000;
+	int				iowait_x1000;
+	int				steal_x1000;
+	/*
+	 * How long something on the machine was held up for want of each,
+	 * and for io and memory, how long everything was
+	 */
+	uint64_t			cpu_stall_us;
+	uint64_t			io_stall_us;
+	uint64_t			io_full_us;
+	uint64_t			mem_stall_us;
+	uint64_t			mem_full_us;
+	uint64_t			mem_avail_kib;
+	uint64_t			mem_total_kib;
+	/*
+	 * The steps running on the machine for anyone, and what their
+	 * SAI_PARALLELs add up to: steps below is only this server's
+	 */
+	int				running;
+	int				parallel;
+	lws_dll2_owner_t		steps;	/* sai_step_sample_t */
+} sai_sample_t;
+
+/*
  * viewer state.
  * Sent from server -> builder.
+ *
+ * samples is nonzero from a server that understands sai_sample_t: one that
+ * doesn't would drop the connection of a builder that sent it one.
  */
 typedef struct sai_viewer_state {
 	lws_dll2_t			list;        /* Not used, for schema mapping */
 	unsigned int			viewers;
+	unsigned int			samples;
 } sai_viewer_state_t;
 
 typedef struct {
@@ -417,8 +502,12 @@ struct sai_nspawn {
 	sai_plat_t			*sp; /* the sai_plat */
 	struct sai_plat_server		*spm; /* the sai plat / server with the ss / wsi */
 
-	uint64_t			last_cpu_usec;
-	lws_usec_t			last_cpu_usec_time;
+	/*
+	 * builder: what the running step's cgroup had counted when it was
+	 * last sampled, and when that was, see b-sample.c
+	 */
+	sai_step_sample_t		sample_last;
+	lws_usec_t			sample_us;
 
 	uint64_t			us_wallclock;
 	uint64_t			us_cpu_user;
@@ -770,6 +859,8 @@ typedef struct sai_plat_server {
 	/* for load reporting */
 	lws_sorted_usec_list_t		sul_load_report;
 	unsigned int			viewer_count;
+	/* the server said it understands sai_sample_t, see b-sample.c */
+	char				samples_wanted;
 
 	const char			*url;
 	const char			*name;
@@ -1393,6 +1484,10 @@ extern const lws_struct_map_t
 	lsm_schema_map_build_metric[1],
 	lsm_schema_sq3_map_build_metric[1],
 	lsm_load_report_members[9],
+	lsm_sample[16],
+	lsm_schema_json_sample[1],
+	lsm_schema_sq3_map_sample[1],
+	lsm_schema_sq3_map_step_sample[1],
 	lsm_schema_json_task_rej[1],
 	lsm_stay_state_update[2],
 	lsm_schema_stay_state_update[1],

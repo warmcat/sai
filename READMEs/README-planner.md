@@ -56,6 +56,84 @@ The newest 8 rows are kept for each key, step and `SAI_PARALLEL`, so every
 point on a step's `SAI_PARALLEL` curve is kept, however long ago it was
 measured.  The newest row from a run alone is kept as well, whatever its age.
 
+
+## What's sampled while steps run
+
+The rows above are a step's totals once it's over, and what the planner
+believes about a machine is made from them.  To see how well those beliefs
+serve, the machines also say what they were doing as it happened, which
+nothing the planner believes goes into.
+
+While a builder has any step running, every 5s it sends each sai-server with
+a step there a sample: what the machine counted over the interval, and what
+each of that server's steps did in it.  sai-server keeps them for 14 days in
+`<sqlite3-path>-samples.sqlite3`, stamped with its own clock as they arrive.
+Everything is the amount in the interval, not a running total, so rows add up
+over any span and a lost sample is only a gap.
+
+`samples` has a row for the machine
+
+|column|meaning|
+|---|---|
+|`hardware`, `unix_ms`|the machine, and when the interval ended|
+|`ms`|how long the interval was|
+|`cores`|how many it has|
+|`busy_x1000`, `iowait_x1000`, `steal_x1000`|the share of all its cores' time spent running anything, idle with io outstanding, and taken by a hypervisor, x1000.  It's the whole machine, so includes what isn't sai's|
+|`cpu_stall_us`, `io_stall_us`, `mem_stall_us`|how long something on it was held up for want of a cpu, of io, or of memory|
+|`io_full_us`, `mem_full_us`|how long everything on it was|
+|`mem_avail_kib`, `mem_total_kib`|its memory, at the end of the interval|
+|`running`, `parallel`|the steps running on it for any server, and what their `SAI_PARALLEL` added up to|
+|`have`|which of this could be measured there: 1 the cpu shares, 2 the stall times, 8 the memory|
+
+and `step_samples` a row for each step it had running
+
+|column|meaning|
+|---|---|
+|`hardware`, `unix_ms`|as its machine's row|
+|`task_uuid`, `step`|the step, numbered as in the build metrics|
+|`parallel`|the `SAI_PARALLEL` it has|
+|`ms`|how much of its run the row covers: less than the machine's for the row a step starts in|
+|`cpu_us`|the cpu time everything in it used|
+|`cpu_stall_us`, `io_stall_us`, `mem_stall_us`|how long something in it was held up for want of each|
+|`rd_bytes`, `wr_bytes`|what it read from and wrote to disk|
+|`mem_bytes`|the memory it was charged with at the end of the interval|
+|`have`|1 `cpu_us`, 2 the stall times, 4 the io, 8 the memory|
+
+Without its `have` bit, a 0 means nobody could say.  A step's rows in order
+are the shape of what it used over its run: `cpu_us` over `ms` is the cores
+it kept busy, `io_stall_us` near `ms` says it was waiting for the disk, and
+`cpu_stall_us` says it had things ready to run that didn't get a core, ie,
+the machine was given more than it could run at once.  The machine's
+`busy_x1000` over the time an event had it is how much of the machine the
+event managed to use, eg
+
+```
+select hardware, sum(busy_x1000 * ms) / sum(ms) / 10.0 as busy_pct,
+       sum(ms) / 60000 as minutes
+  from samples where unix_ms between ?1 and ?2 group by hardware;
+```
+
+Time on a machine with no rows was time it had no step running at all.
+
+What can be measured depends on the builder:
+
+ - a step's own figures come from its cgroup, so only on Linux.  Where the
+   builder couldn't give its steps cgroups of their own kind (it has to
+   start as root to arrange that), only their cpu time is counted.  On
+   other OSes the step is still listed, with `have` 0.
+
+ - the stall times are the kernel's pressure stall information: it needs
+   `CONFIG_PSI`, and on distros that build it disabled by default, eg, RHEL
+   and its rebuilds, `psi=1` on the kernel commandline.  `cat
+   /proc/pressure/cpu` on the builder says if it's there.
+
+ - macOS and Windows builders report the machine's busy share only; the
+   BSDs and Solaris report which steps were running and nothing measured.
+
+A builder only sends samples to a sai-server that says it keeps them, and a
+sai-server ignores what an older builder doesn't send, so the two can be
+updated in either order.
+
 ## How much to run at once
 
 Two things are decided together whenever a step could start on a machine:

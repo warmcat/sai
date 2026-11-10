@@ -1074,7 +1074,7 @@ saib_app_run(int argc, const char **argv)
 #endif
 
 	saib_jobdir_holds_destroy();
-
+	saib_sample_destroy();
 
 	/* destroy the unique servers */
 

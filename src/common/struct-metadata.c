@@ -67,6 +67,100 @@ const lws_struct_map_t lsm_load_report_members[] = {
 			 NULL, lsm_active_task_info,			"active_tasks"),
 };
 
+/*
+ * sai_sample_t goes builder -> server as JSON without the things the server
+ * fills in, and into sqlite as two tables, the steps as rows of their own.
+ * In the sqlite maps the first unsigned member is the autoincrement rowid,
+ * which is how lws_struct treats it.
+ */
+
+static const lws_struct_map_t lsm_step_sample[] = {
+	LSM_CARRAY	(sai_step_sample_t, task_uuid,		"task_uuid"),
+	LSM_SIGNED	(sai_step_sample_t, step,		"step"),
+	LSM_SIGNED	(sai_step_sample_t, parallel,		"parallel"),
+	LSM_SIGNED	(sai_step_sample_t, ms,			"ms"),
+	LSM_SIGNED	(sai_step_sample_t, have,		"have"),
+	LSM_UNSIGNED	(sai_step_sample_t, cpu_us,		"cpu_us"),
+	LSM_UNSIGNED	(sai_step_sample_t, cpu_stall_us,	"cpu_stall_us"),
+	LSM_UNSIGNED	(sai_step_sample_t, io_stall_us,	"io_stall_us"),
+	LSM_UNSIGNED	(sai_step_sample_t, mem_stall_us,	"mem_stall_us"),
+	LSM_UNSIGNED	(sai_step_sample_t, rd_bytes,		"rd_bytes"),
+	LSM_UNSIGNED	(sai_step_sample_t, wr_bytes,		"wr_bytes"),
+	LSM_UNSIGNED	(sai_step_sample_t, mem_bytes,		"mem_bytes"),
+};
+
+static const lws_struct_map_t lsm_step_sample_sq3[] = {
+	LSM_UNSIGNED	(sai_step_sample_t, id,			"id"),
+	LSM_UNSIGNED	(sai_step_sample_t, unix_ms,		"unix_ms"),
+	LSM_CARRAY	(sai_step_sample_t, hardware,		"hardware"),
+	LSM_CARRAY	(sai_step_sample_t, task_uuid,		"task_uuid"),
+	LSM_SIGNED	(sai_step_sample_t, step,		"step"),
+	LSM_SIGNED	(sai_step_sample_t, parallel,		"parallel"),
+	LSM_SIGNED	(sai_step_sample_t, ms,			"ms"),
+	LSM_SIGNED	(sai_step_sample_t, have,		"have"),
+	LSM_UNSIGNED	(sai_step_sample_t, cpu_us,		"cpu_us"),
+	LSM_UNSIGNED	(sai_step_sample_t, cpu_stall_us,	"cpu_stall_us"),
+	LSM_UNSIGNED	(sai_step_sample_t, io_stall_us,	"io_stall_us"),
+	LSM_UNSIGNED	(sai_step_sample_t, mem_stall_us,	"mem_stall_us"),
+	LSM_UNSIGNED	(sai_step_sample_t, rd_bytes,		"rd_bytes"),
+	LSM_UNSIGNED	(sai_step_sample_t, wr_bytes,		"wr_bytes"),
+	LSM_UNSIGNED	(sai_step_sample_t, mem_bytes,		"mem_bytes"),
+};
+
+const lws_struct_map_t lsm_sample[] = {
+	LSM_SIGNED	(sai_sample_t, ms,			"ms"),
+	LSM_SIGNED	(sai_sample_t, have,			"have"),
+	LSM_SIGNED	(sai_sample_t, cores,			"cores"),
+	LSM_SIGNED	(sai_sample_t, busy_x1000,		"busy_x1000"),
+	LSM_SIGNED	(sai_sample_t, iowait_x1000,		"iowait_x1000"),
+	LSM_SIGNED	(sai_sample_t, steal_x1000,		"steal_x1000"),
+	LSM_UNSIGNED	(sai_sample_t, cpu_stall_us,		"cpu_stall_us"),
+	LSM_UNSIGNED	(sai_sample_t, io_stall_us,		"io_stall_us"),
+	LSM_UNSIGNED	(sai_sample_t, io_full_us,		"io_full_us"),
+	LSM_UNSIGNED	(sai_sample_t, mem_stall_us,		"mem_stall_us"),
+	LSM_UNSIGNED	(sai_sample_t, mem_full_us,		"mem_full_us"),
+	LSM_UNSIGNED	(sai_sample_t, mem_avail_kib,		"mem_avail_kib"),
+	LSM_UNSIGNED	(sai_sample_t, mem_total_kib,		"mem_total_kib"),
+	LSM_SIGNED	(sai_sample_t, running,			"running"),
+	LSM_SIGNED	(sai_sample_t, parallel,		"parallel"),
+	LSM_LIST	(sai_sample_t, steps, sai_step_sample_t, list,
+			 NULL, lsm_step_sample,			"steps"),
+};
+
+static const lws_struct_map_t lsm_sample_sq3[] = {
+	LSM_UNSIGNED	(sai_sample_t, id,			"id"),
+	LSM_UNSIGNED	(sai_sample_t, unix_ms,			"unix_ms"),
+	LSM_CARRAY	(sai_sample_t, hardware,		"hardware"),
+	LSM_SIGNED	(sai_sample_t, ms,			"ms"),
+	LSM_SIGNED	(sai_sample_t, have,			"have"),
+	LSM_SIGNED	(sai_sample_t, cores,			"cores"),
+	LSM_SIGNED	(sai_sample_t, busy_x1000,		"busy_x1000"),
+	LSM_SIGNED	(sai_sample_t, iowait_x1000,		"iowait_x1000"),
+	LSM_SIGNED	(sai_sample_t, steal_x1000,		"steal_x1000"),
+	LSM_UNSIGNED	(sai_sample_t, cpu_stall_us,		"cpu_stall_us"),
+	LSM_UNSIGNED	(sai_sample_t, io_stall_us,		"io_stall_us"),
+	LSM_UNSIGNED	(sai_sample_t, io_full_us,		"io_full_us"),
+	LSM_UNSIGNED	(sai_sample_t, mem_stall_us,		"mem_stall_us"),
+	LSM_UNSIGNED	(sai_sample_t, mem_full_us,		"mem_full_us"),
+	LSM_UNSIGNED	(sai_sample_t, mem_avail_kib,		"mem_avail_kib"),
+	LSM_UNSIGNED	(sai_sample_t, mem_total_kib,		"mem_total_kib"),
+	LSM_SIGNED	(sai_sample_t, running,			"running"),
+	LSM_SIGNED	(sai_sample_t, parallel,		"parallel"),
+};
+
+const lws_struct_map_t lsm_schema_json_sample[] = {
+	LSM_SCHEMA	(sai_sample_t, NULL, lsm_sample, "com.warmcat.sai.sample")
+};
+
+const lws_struct_map_t lsm_schema_sq3_map_sample[] = {
+	LSM_SCHEMA_DLL2	(sai_sample_t, list, NULL, lsm_sample_sq3, "samples"),
+};
+
+const lws_struct_map_t lsm_schema_sq3_map_step_sample[] = {
+	LSM_SCHEMA_DLL2	(sai_step_sample_t, list, NULL, lsm_step_sample_sq3,
+			 "step_samples"),
+};
+
 const lws_struct_map_t lsm_build_metric[] = {
 	LSM_CARRAY	(sai_build_metric_t, key,		"key"),
 	LSM_CARRAY	(sai_build_metric_t, task_uuid,		"task_uuid"),

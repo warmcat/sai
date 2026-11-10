@@ -57,63 +57,6 @@ saib_get_cpu_count(void)
  */
 #if defined(__linux__)
 int
-saib_get_cgroup_cpu(struct sai_nspawn *ns)
-{
-	uint64_t usage_usec = 0;
-	char path[256], buf[128];
-	lws_usec_t now;
-	FILE *f;
-	int n, ret = 0;
-
-	/*
-	 * On systemd systems, nspawn creates a scope unit for the container,
-	 * e.g., /sys/fs/cgroup/sai.slice/sai-builder-instance-1.scope
-	 * We can get per-instance CPU usage from the cpu.stat file inside.
-	 */
-	lws_snprintf(path, sizeof(path),
-		     "/sys/fs/cgroup/sai.slice/sai-%s.scope/cpu.stat",
-		     ns->fsm.ovname);
-
-	f = fopen(path, "r");
-	if (!f)
-		return 0; /* cgroup file not found, fall back to system load */
-
-	while (fgets(buf, sizeof(buf) - 1, f)) {
-		if (sscanf(buf, "usage_usec %llu",
-			   (unsigned long long *)&usage_usec) == 1) {
-			break;
-		}
-	}
-	fclose(f);
-
-	if (!usage_usec)
-		return 0;
-
-	now = lws_now_usecs();
-
-	if (ns->last_cpu_usec_time) {
-		uint64_t delta_usec = usage_usec - ns->last_cpu_usec;
-		uint64_t delta_time = (uint64_t)now - (uint64_t)ns->last_cpu_usec_time;
-
-		if (delta_time) {
-			/*
-			 * Percentage is (cpu_time / wall_time) * 100.
-			 * We multiply by 10 for fixed-point, so * 1000.
-			 */
-			n = (int)((delta_usec * 1000) / delta_time);
-			if (n > 1000)
-				n = 1000;
-			ret = n;
-		}
-	}
-
-	ns->last_cpu_usec = usage_usec;
-	ns->last_cpu_usec_time = now;
-
-	return ret;
-}
-
-int
 saib_get_system_cpu(struct sai_builder *b)
 {
 	unsigned long long user = 0, nice = 0, system = 0, idle = 0, iowait = 0, irq = 0, softirq = 0, steal = 0;
@@ -187,11 +130,6 @@ saib_get_system_cpu(struct sai_builder *b)
 	return ret;
 }
 #elif defined(__APPLE__)
-int saib_get_cgroup_cpu(struct sai_nspawn *ns)
-{
-	return 0; /* No cgroups on macOS */
-}
-
 int saib_get_system_cpu(struct sai_builder *b)
 {
 	host_cpu_load_info_data_t cpuinfo;
@@ -228,11 +166,6 @@ int saib_get_system_cpu(struct sai_builder *b)
 	return ret;
 }
 #elif defined(WIN32)
-int saib_get_cgroup_cpu(struct sai_nspawn *ns)
-{
-	return 0; /* No cgroups on Windows */
-}
-
 int saib_get_system_cpu(struct sai_builder *b)
 {
 	ULARGE_INTEGER idle, kernel, user;
@@ -265,10 +198,6 @@ int saib_get_system_cpu(struct sai_builder *b)
 	return ret;
 }
 #else
-int saib_get_cgroup_cpu(struct sai_nspawn *ns)
-{
-	return 0; /* Not implemented on this platform */
-}
 int saib_get_system_cpu(struct sai_builder *b)
 {
 	return 10; /* Return a dummy 1% for unsupported platforms */

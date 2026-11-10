@@ -91,6 +91,8 @@ static const lws_struct_map_t lsm_schema_map_ba[] = {
 						"com.warmcat.sai.ptydata"),
 	LSM_SCHEMA	(sai_active_shells_t, NULL, lsm_schema_active_shells,
 						"com.warmcat.sai.active_shells"),
+	LSM_SCHEMA	(sai_sample_t, NULL, lsm_sample,
+						"com.warmcat.sai.sample"),
 	LSM_SCHEMA	(sai_pool_hello_t, NULL, lsm_pool_hello,
 						SAI_POOL_SCHEMA),
 	LSM_SCHEMA	(sai_pool_hello_t, NULL, lsm_pool_hello,
@@ -107,6 +109,7 @@ enum {
 	SAIM_WSSCH_BUILDER_METRIC,
 	SAIM_WSSCH_BUILDER_PTYDATA,
 	SAIM_WSSCH_BUILDER_ACTIVE_SHELLS,
+	SAIM_WSSCH_BUILDER_SAMPLE,
 	SAIM_WSSCH_BUILDER_POOL_HELLO,
 	SAIM_WSSCH_BUILDER_INPUTS_HELLO,
 };
@@ -1546,11 +1549,14 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 				/*
 				 * It's a builder's main link: now it can hear
 				 * about viewers, and if there are some already,
-				 * should start reporting right away
+				 * should start reporting right away.  It's told
+				 * even if there are none, since the same message
+				 * says we keep the samples it can send while it
+				 * runs steps, see s-samples.c.
 				 */
 				pss->plats_seen = 1;
-				if (vhd->viewers_are_present)
-					sais_builder_queue_viewer_state(pss, 1);
+				sais_builder_queue_viewer_state(pss,
+						vhd->viewers_are_present);
 			}
 
 			bp_owner = (sai_plat_owner_t *)pss->a.dest;
@@ -2428,6 +2434,16 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 			lwsac_free(&pss->a.ac);
 			break;
 
+		case SAIM_WSSCH_BUILDER_SAMPLE:
+			/*
+			 * What the builder's machine and our steps on it did
+			 * over the last few seconds, see s-samples.c
+			 */
+			sais_sample_arrived(vhd, pss,
+					    (sai_sample_t *)pss->a.dest);
+			lwsac_free(&pss->a.ac);
+			break;
+
 		case SAIM_WSSCH_BUILDER_PTYDATA:
 		{
 			sai_ptydata_t *pd = (sai_ptydata_t *)pss->a.dest;
@@ -2540,6 +2556,8 @@ sais_builder_queue_viewer_state(struct pss *pss, int viewers)
 		return;
 
 	vs->viewers = !!viewers;
+	/* we keep sai_sample_t, see s-samples.c: it may send them */
+	vs->samples = 1;
 	lws_dll2_add_tail(&vs->list, &pss->viewer_state_owner);
 	lws_callback_on_writable(pss->wsi);
 }
@@ -2577,6 +2595,7 @@ sais_ws_json_tx_builder(struct vhd *vhd, struct pss *pss)
 
 		const lws_struct_map_t lsm_viewerstate_members[] = {
 			LSM_UNSIGNED(sai_viewer_state_t, viewers, "viewers"),
+			LSM_UNSIGNED(sai_viewer_state_t, samples, "samples"),
 		};
 		const lws_struct_map_t lsm_schema_viewerstate[] = {
 			LSM_SCHEMA(sai_viewer_state_t, NULL, lsm_viewerstate_members,

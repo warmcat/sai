@@ -214,6 +214,26 @@ enum saib_power_event {
 	SAIB_PWR_EV_POWER_NAK,	/* sai-power declined or is unreachable */
 };
 
+/* b-sample.c */
+
+/* how often: short enough to show the shape of a step lasting a minute */
+#define SAIB_SAMPLE_US				(5 * LWS_US_PER_SEC)
+
+/* what the machine has counted since it booted */
+typedef struct saib_machine_ctr {
+	/* all the cores' time, and how it was spent, in whatever it counts in */
+	uint64_t		total;
+	uint64_t		busy;
+	uint64_t		iowait;
+	uint64_t		steal;
+	uint64_t		cpu_stall_us;
+	uint64_t		io_stall_us;
+	uint64_t		io_full_us;
+	uint64_t		mem_stall_us;
+	uint64_t		mem_full_us;
+	int			have;		/* SAI_SAMPLE_HAVE_ */
+} saib_machine_ctr_t;
+
 /*
  * This represents this builder process as a whole
  */
@@ -300,6 +320,11 @@ struct sai_builder {
 	ULARGE_INTEGER		last_sys_kernel;
 	ULARGE_INTEGER		last_sys_user;
 #endif
+	/* b-sample.c: the machine's counters at the last sample, and when */
+	lws_sorted_usec_list_t	sul_sample;
+	saib_machine_ctr_t	sample_last;
+	lws_usec_t		sample_us;
+
 	char			stay;
 
 	enum saib_power_state	power_state;
@@ -445,8 +470,17 @@ saib_handle_resource_result(struct sai_plat_server *spm, const char *in, size_t 
 void
 saib_sul_load_report_cb(struct lws_sorted_usec_list *sul);
 
-int
-saib_get_cgroup_cpu(struct sai_nspawn *ns);
+/*
+ * b-sample.c: what the machine and its running steps are doing, sampled
+ * while there are steps running, see sai_sample_t
+ */
+
+/* a step is about to start: sample from now, if we weren't already */
+void
+saib_sample_step_starting(struct sai_nspawn *ns);
+
+void
+saib_sample_destroy(void);
 
 int
 saib_get_system_cpu(struct sai_builder *b);

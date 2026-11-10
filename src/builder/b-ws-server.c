@@ -43,6 +43,7 @@ static const lws_struct_map_t lsm_schema_json_loadreport[] = {
 
 static const lws_struct_map_t lsm_viewerstate_members[] = {
        LSM_UNSIGNED(sai_viewer_state_t, viewers,       "viewers"),
+       LSM_UNSIGNED(sai_viewer_state_t, samples,       "samples"),
 };
 
 const lws_struct_map_t lsm_schema_map_m_to_b[] = {
@@ -388,6 +389,8 @@ saib_m_rx(void *userobj, const uint8_t *in, size_t len, int flags)
 		       lwsl_notice("Received viewer state update: %u viewers\n", vs->viewers);
 
 			spm->viewer_count = vs->viewers;
+			/* it understands sai_sample_t, see b-sample.c */
+			spm->samples_wanted = !!vs->samples;
 
 			if (!vs->viewers) {
 			       lwsl_notice("%s: VIEWERSTATE: no viewers -> no load reports\n", __func__);
@@ -999,6 +1002,8 @@ saib_m_state(void *userobj, void *sh, lws_ss_constate_t state,
 		lwsl_ss_user(spm->ss, "DISCONNECTED");
 		saib_spm_disconnected_log(spm);
 		lws_sul_cancel(&spm->sul_load_report);
+		/* whoever we reach next has to say it wants samples */
+		spm->samples_wanted = 0;
 		lws_dll2_foreach_safe(&builder.sai_plat_owner, spm,
 				      cleanup_on_ss_disconnect);
 		break;

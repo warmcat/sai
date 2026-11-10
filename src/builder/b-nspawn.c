@@ -985,6 +985,7 @@ saib_spawn_script(struct sai_nspawn *ns)
 	ns->cot_max		= 0;
 	ns->cot_par_max		= 0;
 	saib_cotenancy_update();
+	saib_sample_step_starting(ns);
 
 	info.opaque		= op;
 	info.owner		= &builder.lsp_owner;

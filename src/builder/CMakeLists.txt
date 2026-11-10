@@ -16,6 +16,7 @@ set(SRCS
 	b-refproxy.c
 	b-load.c
 	b-metrics.c
+	b-sample.c
 	b-suspender.c
 	b-deletion.c
 	b-power.c
