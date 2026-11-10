@@ -3518,3 +3518,150 @@ div.sync-row.sync-ours {
 		flex-basis: 24px;
 	}
 }
+
+/*
+ * The occupancy strip, between an event's header and its tasks, see
+ * sai_occ_html()
+ */
+/*
+ * As tall as what's in it, the tasks pane is given the height for that when
+ * it's opened, see sai_occ_snap(); if the pane is dragged shorter, it gives
+ * way and scrolls
+ */
+.occ-strip {
+	flex: 0 1 auto;
+	min-height: 1.8em;
+	overflow: auto;
+	font-size: 9pt;
+	color: #1e293b;
+	padding: 0 4px;
+}
+
+.occ-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 14px;
+	padding: 2px 0;
+}
+
+/* the readout for the slice pointed at, a line that's always there */
+.occ-at {
+	min-height: 1.4em;
+	padding: 0 0 2px;
+	color: #475569;
+	font-variant-numeric: tabular-nums;
+	white-space: pre-wrap;
+}
+
+.occ-toggle {
+	font: inherit;
+	color: inherit;
+	background: none;
+	border: 0;
+	padding: 0;
+	cursor: pointer;
+	font-weight: bold;
+}
+
+.occ-toggle:focus-visible {
+	outline: 2px solid #2563a8;
+	outline-offset: 2px;
+}
+
+.occ-kind {
+	white-space: nowrap;
+}
+
+.occ-dim {
+	color: #64748b;
+	font-weight: normal;
+}
+
+.occ-rows {
+	width: 100%;
+	border-collapse: collapse;
+}
+
+.occ-rows th {
+	text-align: left;
+	font-weight: normal;
+	white-space: nowrap;
+	padding: 1px 10px 1px 0;
+	width: 1%;
+}
+
+.occ-num {
+	text-align: right;
+	white-space: nowrap;
+	padding: 1px 10px 1px 0;
+	width: 1%;
+	font-variant-numeric: tabular-nums;
+}
+
+.occ-plot {
+	padding: 1px 0;
+}
+
+.occ-svg {
+	display: block;
+	width: 100%;
+	height: 26px;
+}
+
+/* from the event's first sample on the machine to its last */
+.occ-span {
+	fill: #e6eaf0;
+}
+
+.occ-area {
+	fill: #2f6fb5;
+}
+
+/* where a long stretch with nothing of the event's running was cut out */
+.occ-cut {
+	stroke: #b45309;
+	stroke-width: 1.5px;
+	stroke-dasharray: 3 2;
+	vector-effect: non-scaling-stroke;
+}
+
+.occ-cuts {
+	white-space: normal;
+	text-align: center;
+}
+
+.occ-cursor {
+	fill: #1e293b;
+	opacity: 0;
+}
+
+.occ-cursor.occ-cursor-on {
+	opacity: 0.45;
+}
+
+.occ-axis {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	color: #64748b;
+	font-variant-numeric: tabular-nums;
+	white-space: pre;
+}
+
+@media (forced-colors: active) {
+	.occ-span {
+		fill: Canvas;
+		stroke: CanvasText;
+		stroke-width: 1px;
+		vector-effect: non-scaling-stroke;
+	}
+
+	.occ-area {
+		fill: CanvasText;
+	}
+
+	.occ-cut {
+		stroke: Highlight;
+	}
+}

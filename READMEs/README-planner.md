@@ -127,12 +127,41 @@ What can be measured depends on the builder:
    and its rebuilds, `psi=1` on the kernel commandline.  `cat
    /proc/pressure/cpu` on the builder says if it's there.
 
+ - a step's disk bytes need the cgroup `io` controller, `CONFIG_BLK_CGROUP`,
+   and its memory the `memory` one; `cat /sys/fs/cgroup/cgroup.controllers`
+   on the builder lists what its kernel has.
+
  - macOS and Windows builders report the machine's busy share only; the
    BSDs and Solaris report which steps were running and nothing measured.
 
 A builder only sends samples to a sai-server that says it keeps them, and a
 sai-server ignores what an older builder doesn't send, so the two can be
 updated in either order.
+
+### How busy an event kept its machines
+
+An event's page shows what the samples say of it, in a strip above its tasks.
+Closed, it's one figure for each kind of machine that built it, a pool of VMs
+being one kind: the share of its cores that were busy, from the first sample
+of one of the event's steps on the machine to the last.  That is the number to
+improve: a machine that spent the event at 60% had four tenths of itself
+unused while the event was waiting on it.
+
+Open, each machine has a row on a time axis they all share, the busy share of
+its cores from 0 to 100% in slices of 15s or so, so a hole on one lines up
+with what the rest were doing.  Pointing at a row says the time, the busy
+share and how many steps were running, on a line under the strip's heading.
+The tasks pane keeps two heights, the one it's dragged to with the strip
+closed and the one with it open, and snaps between them as the strip is
+opened and closed; the first time it's opened it grows by what the rows need.  The paler band is the machine's span
+for the event.  A builder samples only while a step is running on it, so a
+slice with no sample in it is one where the machine had none of our steps to
+run, and it counts as idle: time a machine sits between an event's steps is
+what this is for finding.  The busy share is the whole machine's, so on a
+machine building two events at once each event's strip shows both.
+
+sai-web answers the browser's `com.warmcat.sai.occupancy` for an event it may
+see from the samples db directly, read-only, see `src/web/w-occupancy.c`.
 
 ## How much to run at once
 

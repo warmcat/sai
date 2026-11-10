@@ -289,6 +289,8 @@ struct vhd {
 
 	/* fleet logs, see w-fleetlog.c */
 	sqlite3				*pdb_fleetlog; /* read-only */
+	/* what builders sampled while steps ran, see w-occupancy.c */
+	sqlite3				*pdb_samples; /* read-only */
 	/* statements on it are interrupted past this, see w-fleetlog.c */
 	lws_usec_t			fleetlog_deadline;
 	const char			*fleetlog_service; /* pvo, the grant */
@@ -503,6 +505,15 @@ saiw_problems_pss_close(struct pss *pss);
 
 void
 saiw_problems_destroy(struct vhd *vhd);
+
+/* w-occupancy.c */
+
+int
+saiw_browser_send_occupancy(struct vhd *vhd, struct pss *pss,
+			    const char *event_uuid);
+
+void
+saiw_occupancy_destroy(struct vhd *vhd);
 
 /* w-eventdisk.c */
 

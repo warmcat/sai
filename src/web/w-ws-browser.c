@@ -171,6 +171,9 @@ static const lws_struct_map_t lsm_schema_json_map_bwsrx[] = {
 			/* shares struct */   "com.warmcat.sai.problems"),
 	LSM_SCHEMA	(sai_browse_rx_problems_t, NULL, lsm_browser_problems,
 					      "com.warmcat.sai.problem_excerpts"),
+	/* how busy an event kept its machines, answered locally */
+	LSM_SCHEMA	(sai_browse_rx_problems_t, NULL, lsm_browser_problems,
+			/* shares struct */   "com.warmcat.sai.occupancy"),
 	/*
 	 * Casual tasks (admin only): casualinfo is answered locally with what
 	 * the task context menu offers, casualtask is forwarded to sai-server
@@ -210,6 +213,7 @@ enum {
 	SAIM_WS_BROWSER_RX_FINDINGSET,
 	SAIM_WS_BROWSER_RX_PROBLEMS,
 	SAIM_WS_BROWSER_RX_PROBLEM_EXCERPTS,
+	SAIM_WS_BROWSER_RX_OCCUPANCY,
 	SAIM_WS_BROWSER_RX_CASUALINFO,
 	SAIM_WS_BROWSER_RX_CASUALTASK,
 };
@@ -1258,6 +1262,7 @@ saiw_rx_visible(struct vhd *vhd, int schema_idx, void *dest)
 				((sai_findingset_t *)dest)->repo);
 	case SAIM_WS_BROWSER_RX_PROBLEMS:
 	case SAIM_WS_BROWSER_RX_PROBLEM_EXCERPTS:
+	case SAIM_WS_BROWSER_RX_OCCUPANCY:
 		return saiw_event_visible(vhd,
 				((sai_browse_rx_problems_t *)dest)->event_hash);
 	}
@@ -1691,6 +1696,19 @@ saiw_ws_json_rx_browser(struct vhd *vhd, struct pss *pss, uint8_t *buf,
 	case SAIM_WS_BROWSER_RX_FINDINGS:
 		saiw_browser_send_findings(vhd, pss);
 		goto ok;
+
+	case SAIM_WS_BROWSER_RX_OCCUPANCY:
+	{
+		sai_browse_rx_problems_t *pr = (sai_browse_rx_problems_t *)a.dest;
+
+		if (!saiw_id_ok(pr->event_hash, 32)) {
+			lwsl_notice("%s: bad occupancy event uuid\n", __func__);
+			goto soft_error;
+		}
+
+		saiw_browser_send_occupancy(vhd, pss, pr->event_hash);
+		goto ok;
+	}
 
 	case SAIM_WS_BROWSER_RX_PROBLEMS:
 	case SAIM_WS_BROWSER_RX_PROBLEM_EXCERPTS:

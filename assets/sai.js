@@ -2865,7 +2865,7 @@ function sai_split_begin(rz)
 			},
 			end: function() {
 				try {
-					localStorage.setItem('sai-tasks-height', el.style.flex);
+					localStorage.setItem(sai_occ_height_key(), el.style.flex);
 				} catch (e) {}
 			}
 		};
@@ -3534,6 +3534,344 @@ function sai_problems_toggle(gid)
 	sai_problems_render();
 }
 
+/*
+ * Occupancy: how busy the event kept each machine that built it, from what
+ * the builders sampled while its steps ran, see "What's sampled while steps
+ * run" in READMEs/README-planner.md.  sai-web answers
+ * com.warmcat.sai.occupancy with, for each machine, the percentage of its
+ * cores that were busy in each slice of time from the event's first sample
+ * there to its last; a slice nothing was sampled in is one the machine had
+ * none of the event's steps running in, so it's idle.
+ *
+ * A long stretch with none of the event's steps running anywhere, as when
+ * the rest of it was built hours later, is cut out by sai-web: the slices are
+ * of "span_ms", the time without the cuts, and "cuts" says how far into that
+ * each is and how long it was.  A cut is a dashed line down every row, and is
+ * listed under them.
+ *
+ * It's a strip between the event's header and its tasks: closed, each kind of
+ * machine and how busy it was kept overall; open, a row for each machine with
+ * the same time axis, so a gap on one lines up with what the others were
+ * doing.
+ */
+
+var sai_occ = {
+	event: null,	/* the event we asked about */
+	o: null,	/* what we were told */
+	open: 0,	/* showing the rows */
+	asked: 0	/* when we last asked, ms */
+};
+
+/* while the event is building there's more each time we look */
+var SAI_OCC_REASK_MS = 30000;
+
+/*
+ * The tasks pane's height is the user's, set by dragging the splitter under
+ * it, and it has two: one with the strip closed, and one with it open, when
+ * it has the machines' rows to show as well as the tasks.  The splitter sets
+ * the one for how the strip is, and opening or closing the strip snaps the
+ * pane to the other.
+ */
+var SAI_TASKS_H_LS = "sai-tasks-height";
+var SAI_TASKS_H_OCC_LS = "sai-tasks-height-occ";
+/* opened with no height of its own yet, the pane doesn't take more than this */
+var SAI_OCC_OPEN_MAX_VH = 80;
+
+function sai_occ_height_key()
+{
+	return sai_occ.open ? SAI_TASKS_H_OCC_LS : SAI_TASKS_H_LS;
+}
+
+/*
+ * The strip was just opened or closed and drawn again: was is how tall it
+ * was before.  The pane goes to the height remembered for how the strip is
+ * now; opened for the first time, to what it had plus what the strip grew
+ * by, so the tasks keep the room they had.
+ */
+function sai_occ_snap(was)
+{
+	var sec = document.getElementById("sai_event_tasks"),
+	    el = document.getElementById("sai_occ"), saved = null, h, max;
+
+	if (!sec || !el)
+		return;
+
+	try {
+		saved = localStorage.getItem(sai_occ_height_key());
+	} catch (e) {}
+
+	if (saved) {
+		sec.style.flex = saved;
+		return;
+	}
+
+	if (!sai_occ.open) {
+		/* never dragged while closed: what the stylesheet says */
+		sec.style.flex = "";
+		return;
+	}
+
+	h = sec.getBoundingClientRect().height + (el.scrollHeight - was);
+	max = (window.innerHeight * SAI_OCC_OPEN_MAX_VH) / 100;
+	sec.style.flex = "0 0 " + Math.round(h > max ? max : h) + "px";
+}
+
+function sai_occ_request(uuid)
+{
+	if (sai_occ.event !== uuid)
+		sai_occ.o = null;
+	sai_occ.event = uuid;
+	if (sai_problems_send({ schema: "com.warmcat.sai.occupancy",
+				event_hash: uuid }))
+		sai_occ.asked = Date.now();
+}
+
+/* the tasks pane was drawn again for this event, which it is as tasks change */
+function sai_occ_attach(uuid)
+{
+	if (sai_occ.event !== uuid ||
+	    Date.now() - sai_occ.asked > SAI_OCC_REASK_MS)
+		sai_occ_request(uuid);
+	sai_occ_render();
+}
+
+function sai_occ_rx(jso)
+{
+	if (jso.event_hash !== sai_occ.event ||
+	    !Array.isArray(jso.machines))
+		return;
+
+	sai_occ.o = jso;
+	sai_occ_render();
+}
+
+function sai_occ_hhmm(ms, secs)
+{
+	var d = new Date(ms), p = function(n) { return (n < 10 ? "0" : "") + n; };
+
+	return p(d.getHours()) + ":" + p(d.getMinutes()) +
+		(secs ? ":" + p(d.getSeconds()) : "");
+}
+
+function sai_occ_dur(ms)
+{
+	var m = Math.round(ms / 60000);
+
+	if (m < 1)
+		return Math.round(ms / 1000) + "s";
+
+	return m >= 60 ? Math.floor(m / 60) + "h" + (m % 60) + "m" : m + "m";
+}
+
+/* how many slices the answer's time is in */
+function sai_occ_nslices(o)
+{
+	var span = o.span_ms ? o.span_ms : o.t1_ms - o.t0_ms;
+
+	return Math.floor((span - 1) / o.slice_ms) + 1;
+}
+
+/* the time at ms into the answer's span, which leaves out what was cut */
+function sai_occ_time(o, ms)
+{
+	var t = o.t0_ms + ms, n;
+
+	for (n = 0; o.cuts && n < o.cuts.length; n++)
+		if (o.cuts[n].at_ms <= ms)
+			t += o.cuts[n].ms;
+
+	return t;
+}
+
+/* the cuts as dashed lines down a row */
+function sai_occ_cuts_svg(o)
+{
+	var s = "", n, x;
+
+	for (n = 0; o.cuts && n < o.cuts.length; n++) {
+		x = o.cuts[n].at_ms / o.slice_ms;
+		s += "<line class=\"occ-cut\" x1=\"" + x + "\" y1=\"0\" " +
+		     "x2=\"" + x + "\" y2=\"100\"/>";
+	}
+
+	return s;
+}
+
+/* what was cut, in words, for under the rows */
+function sai_occ_cuts_text(o)
+{
+	var s = "", n, c;
+
+	for (n = 0; o.cuts && n < o.cuts.length; n++) {
+		c = o.cuts[n];
+		s += (n ? ", " : "") + sai_occ_dur(c.ms) + " from " +
+		     sai_occ_hhmm(sai_occ_time(o, c.at_ms) - c.ms) + " to " +
+		     sai_occ_hhmm(sai_occ_time(o, c.at_ms));
+	}
+
+	return s ? "┆ cut, nothing of this running anywhere: " + s : "";
+}
+
+/*
+ * A pool of VMs is many machines of one kind, "name-0", "name-1"...: closed,
+ * they're one figure, their busy time over their spans
+ */
+function sai_occ_kinds(o)
+{
+	var kinds = [], by = {}, n, m, k, name;
+
+	for (n = 0; n < o.machines.length; n++) {
+		m = o.machines[n];
+		name = m.hw.replace(/-[0-9]+$/, "");
+		k = by[name];
+		if (!k) {
+			k = by[name] = { name: name, n: 0, busy: 0, span: 0 };
+			kinds.push(k);
+		}
+		k.n++;
+		k.busy += (m.busy_x1000 * m.span_ms) / 1000;
+		k.span += m.span_ms;
+	}
+
+	return kinds;
+}
+
+/* the machine's slices as a stepped area, in a box nslices wide and 100 high */
+function sai_occ_path(m)
+{
+	var d = "M" + m.k + ",100", n;
+
+	for (n = 0; n < m.b.length; n++)
+		d += "V" + (100 - m.b[n]) + "H" + (m.k + n + 1);
+
+	return d + "V100Z";
+}
+
+function sai_occ_html()
+{
+	var o = sai_occ.o, s, n, m, kinds, nsl;
+
+	if (!o || !o.machines.length)
+		return "";
+
+	kinds = sai_occ_kinds(o);
+	s = "<div class=\"occ-head\"><button type=\"button\" " +
+	    "class=\"occ-toggle\" id=\"sai_occ_toggle\" aria-expanded=\"" +
+	    (sai_occ.open ? "true" : "false") + "\">" +
+	    (sai_occ.open ? "▾" : "▸") + " Machines kept busy" +
+	    "</button>";
+	for (n = 0; n < kinds.length; n++)
+		s += "<span class=\"occ-kind\">" + san(kinds[n].name) +
+		     (kinds[n].n > 1 ? " ×" + kinds[n].n : "") +
+		     " <b>" + (kinds[n].span ? Math.round((kinds[n].busy *
+					100) / kinds[n].span) : 0) +
+		     "%</b></span>";
+	s += "</div>";
+
+	if (!sai_occ.open)
+		return s;
+
+	/* what the slice under the pointer says, see sai_occ_point() */
+	s += "<div class=\"occ-at\" id=\"sai_occ_at\">Busy share of each " +
+	     "machine's cores, 0 to 100%.  Point at a row for the time, the " +
+	     "share and the steps running then.</div>";
+
+	nsl = sai_occ_nslices(o);
+
+	s += "<table class=\"occ-rows\">";
+	for (n = 0; n < o.machines.length; n++) {
+		m = o.machines[n];
+		s += "<tr><th scope=\"row\">" + san(m.hw) +
+		     (m.cores ? " <span class=\"occ-dim\">" + m.cores +
+				" cores</span>" : "") + "</th>" +
+		     "<td class=\"occ-num\"><b>" +
+		     Math.round(m.busy_x1000 / 10) + "%</b> " +
+		     "<span class=\"occ-dim\">of " + sai_occ_dur(m.span_ms) +
+		     "</span></td><td class=\"occ-plot\">" +
+		     "<svg class=\"occ-svg\" data-m=\"" + n + "\" " +
+		     "viewBox=\"0 0 " + nsl + " 100\" " +
+		     "preserveAspectRatio=\"none\" role=\"img\" " +
+		     "aria-label=\"" + san(m.hw) + " busy " +
+		     Math.round(m.busy_x1000 / 10) + "% of " +
+		     sai_occ_dur(m.span_ms) + "\">" +
+		     "<rect class=\"occ-span\" x=\"" + m.k + "\" y=\"0\" " +
+		     "width=\"" + m.b.length + "\" height=\"100\"/>" +
+		     "<path class=\"occ-area\" d=\"" + sai_occ_path(m) + "\"/>" +
+		     sai_occ_cuts_svg(o) +
+		     "<rect class=\"occ-cursor\" x=\"0\" y=\"0\" width=\"1\" " +
+		     "height=\"100\"/></svg></td></tr>";
+	}
+	s += "<tr><th></th><td></td><td><div class=\"occ-axis\"><span>" +
+	     sai_occ_hhmm(o.t0_ms) + "</span><span class=\"occ-cuts\">" +
+	     san(sai_occ_cuts_text(o)) + "</span><span>" +
+	     sai_occ_hhmm(o.t1_ms) +
+	     "</span></div></td></tr></table>";
+
+	return s;
+}
+
+/* what the slice under the pointer says, for every row at once */
+function sai_occ_point(ev)
+{
+	var o = sai_occ.o, svg = ev.target.closest ?
+			ev.target.closest("svg.occ-svg") : null,
+	    at = document.getElementById("sai_occ_at"), r, k, m, nsl, i, cs;
+
+	if (!o || !svg || !at)
+		return;
+
+	r = svg.getBoundingClientRect();
+	nsl = sai_occ_nslices(o);
+	if (r.width <= 0)
+		return;
+	k = Math.floor(((ev.clientX - r.left) * nsl) / r.width);
+	if (k < 0 || k >= nsl)
+		return;
+
+	cs = document.querySelectorAll("#sai_occ rect.occ-cursor");
+	for (i = 0; i < cs.length; i++) {
+		cs[i].setAttribute("x", k);
+		cs[i].classList.add("occ-cursor-on");
+	}
+
+	m = o.machines[parseInt(svg.getAttribute("data-m"), 10)];
+	if (!m)
+		return;
+
+	i = k - m.k;
+	at.textContent = sai_occ_hhmm(sai_occ_time(o, k * o.slice_ms), 1) + "  " +
+		m.hw + ": " + (i < 0 || i >= m.b.length ?
+			"none of this event's steps here" :
+			m.b[i] + "% busy, " + m.r[i] +
+			(m.r[i] === 1 ? " step" : " steps") + " running");
+}
+
+function sai_occ_render()
+{
+	var el = document.getElementById("sai_occ"), b;
+
+	if (!el)
+		return;
+
+	el.innerHTML = sai_occ_html();
+
+	b = document.getElementById("sai_occ_toggle");
+	if (b)
+		b.addEventListener("click", function() {
+			var was = el.getBoundingClientRect().height;
+
+			sai_occ.open = !sai_occ.open;
+			sai_occ_render();
+			sai_occ_snap(was);
+		});
+
+	if (sai_occ.open && !el.sai_occ_listening) {
+		/* on the strip, which outlives what's drawn in it */
+		el.sai_occ_listening = 1;
+		el.addEventListener("mousemove", sai_occ_point);
+	}
+}
+
 function sai_problems_rx(jso)
 {
 	var n;
@@ -3713,7 +4051,8 @@ function render_selected_event_tasks(o) {
 		 * splitter: the sectionalized view on the left, the sortable
 		 * task table on the right
 		 */
-		s += "<div class=\"tasks-split\">" +
+		s += "<div class=\"occ-strip\" id=\"sai_occ\"></div>" +
+		     "<div class=\"tasks-split\">" +
 		     "<div class=\"tasks-split-left\" id=\"sai_tasks_left\">";
 		s += "<table class=\"tasks-table-display\"><tr><td class=\"tasks\" id=\"taskcont-" + san(e.uuid) + "\">";
 
@@ -3822,6 +4161,7 @@ function render_selected_event_tasks(o) {
 		container.innerHTML = s;
 
 		sai_problems_attach(e.uuid, e.state, e.adhoc);
+		sai_occ_attach(e.uuid);
 		pp = document.getElementById("sai_problems");
 		if (pp)
 			pp.scrollTop = p_top;
@@ -6691,6 +7031,10 @@ function ws_open_sai()
 				sai_problems_rx(jso);
 				break;
 
+			case "com.warmcat.sai.occupancy":
+				sai_occ_rx(jso);
+				break;
+
 			case "com.warmcat.sai.task_gone":
 				sai_task_gone(jso);
 				break;
@@ -7478,7 +7822,7 @@ window.addEventListener("load", function() {
 			e.preventDefault();
 	});
 
-	const savedTasksHeight = localStorage.getItem('sai-tasks-height');
+	const savedTasksHeight = localStorage.getItem(SAI_TASKS_H_LS);
 	if (savedTasksHeight) {
 		const tasksSection = document.getElementById('sai_event_tasks');
 		if (tasksSection) {

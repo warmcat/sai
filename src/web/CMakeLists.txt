@@ -14,6 +14,7 @@ set(SRCS
 	w-ws-browser.c
 	w-findings.c
 	w-problems.c
+	w-occupancy.c
 	w-visible.c
 	../common/c-utils.c
 	../common/c-fleetlog.c
