@@ -914,6 +914,7 @@ sais_allocate_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 		   const char *platform_name)
 {
 	const sai_task_t *task_template;
+	sai_uuid_list_t *ul;
 	sai_virt_vm_t *vm;
 	char gone;
 
@@ -1011,14 +1012,20 @@ sais_allocate_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 	lwsl_info("%s: %s: task %s found for %s\n", __func__,
 		    platform_name, task_template->uuid, sp->name);
 
-	/* and the task's log says why it was picked, see s-plan.c */
-
-	if (pss->alloc_reason[0])
-		sais_task_logf(vhd, task_template->uuid, "planner: %s",
-			       pss->alloc_reason);
-
 	if (sais_create_and_offer_task_step(vhd, task_template->uuid))
 		return 1;
+
+	/*
+	 * The task's log says why it was picked, see s-plan.c, but not until
+	 * the builder takes it.  A builder that's busy refuses the offer, and
+	 * is offered it again every few seconds until it isn't: saying why at
+	 * each offer filled the top of the log with the same line, as many
+	 * times as it was refused.
+	 */
+
+	if (pss->alloc_reason[0] &&
+	    sais_is_task_inflight(vhd, NULL, task_template->uuid, &ul))
+		lws_strncpy(ul->why, pss->alloc_reason, sizeof(ul->why));
 
 	/* yes, we will offer it to him */
 

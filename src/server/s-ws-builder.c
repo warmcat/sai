@@ -1142,6 +1142,12 @@ sais_process_rej(struct vhd *vhd, struct pss *pss,
 		/* leave the uuid listed as inflight until step completed */
 		if (sais_is_task_inflight(vhd, NULL, rej->task_uuid, &ul)) {
 			ul->started = 1;
+			/* why the planner picked it, once, now it's on */
+			if (ul->why[0]) {
+				sais_task_logf(vhd, rej->task_uuid,
+					       "planner: %s", ul->why);
+				ul->why[0] = '\0';
+			}
 		}
 		break;
 

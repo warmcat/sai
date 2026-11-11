@@ -941,6 +941,11 @@ typedef struct sai_uuid_list {
 	uint64_t			work;		/* its work, us of a core, 0 unknown */
 	uint64_t			work_done;	/* what it has had of that, x1000 */
 	uint64_t			load_at_start;
+	/*
+	 * server: why the planner picked the task, for its log once the
+	 * builder takes it, see sais_allocate_task()
+	 */
+	char				why[160];
 } sai_uuid_list_t;
 
 /*
