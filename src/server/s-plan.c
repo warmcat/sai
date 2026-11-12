@@ -25,33 +25,37 @@
  *
  * Each task is given the time it should take on its platform from what its
  * steps took there before (the same rows the planner chooses SAI_PARALLEL
- * from), so each open event has a known amount left to do on each platform.  An
- * event is finished when its slowest platform is, so that platform is its
- * bottleneck and the time left there is its critical path.
+ * from).
  *
  * The order on a platform is then:
  *
- *  - the open event with the shortest critical path goes first: it's the
- *    push that can be finished soonest, so the most pushes get their result
- *    soonest.  A small push isn't held up by a big one.  This replaces the
- *    repos taking turns on a platform, which did the same job with less
- *    information.
+ *  - on one branch of one repo, the newest event goes first: a later push
+ *    to the same branch is essentially a replacement for the one before,
+ *    whose result, if anybody still wants it, can wait.  An older event's
+ *    tasks on the platform run as the newer events' tasks there are done.
  *
- *  - a task of a later event is slipped in ahead only where it fits in the
- *    slack of every event ahead of it: an event whose finish waits on some
- *    other platform anyway isn't delayed by a task that runs here first in
- *    that time.
+ *  - different branches, or repos, are different consumers, and each is
+ *    as likely to matter as the other, so they take turns on the platform:
+ *    the next task goes to whichever branch has had the least of the
+ *    platform's time, counting what its running tasks still have to do and
+ *    what's been queued for it ahead, so a branch whose tasks are long gets
+ *    fewer of them, not more of the time.  The newest push breaks a tie.
  *
  *  - within an event: a task this builder already started and is waiting
  *    to continue, then the tasks that failed on this branch last time, so a
  *    regression shows as early as it can, then the longest first when the
  *    platform runs several at once, else in task order.
  *
+ * Each platform's queue is run on from now, its tasks taking the slots its
+ * builders have as each comes free, which says when each task should start
+ * and end.  An event should be done when its last task is.  Its ETA is pushed
+ * out by every newer event on its branch with work where it has, and by the
+ * share of the time the other branches with work there get, and comes back
+ * in as they finish.
+ *
  * The plan is recomputed, coalesced, when tasks change state, rows land,
- * or builders come and go, and the event at the head of a platform's queue
- * stays there unless another is ahead of it by a margin, so the head doesn't
- * flap between events that are close.  sais_task_pending() takes what it
- * offers from the head, checking the task is still startable as it does.
+ * or builders come and go.  sais_task_pending() takes what it offers from
+ * the head, checking the task is still startable as it does.
  *
  * What the plan says goes to sai-web rate-limited, as "com.warmcat.sai.plan",
  * and the reason a task was chosen goes in the task's log when it's offered.
@@ -75,8 +79,6 @@
 #define SAIS_PLAN_EVENTS		32
 /* how many queued tasks a platform's entry in the broadcast shows */
 #define SAIS_PLAN_SHOW			6
-/* the head event stays unless another's critical path beats it by this */
-#define SAIS_PLAN_HYSTERESIS_PCT	10
 /* what a task nothing is known about is taken to need */
 #define SAIS_PLAN_UNKNOWN_US		(5 * 60 * LWS_US_PER_SEC)
 /* a finished task that took longer than this is no guide to any other */
@@ -105,14 +107,18 @@ typedef struct sais_plan_prevfail {
 	char			seen;		/* this pass */
 } sais_plan_prevfail_t;
 
-/* which event was at the head of a platform's queue last time */
-typedef struct sais_plan_head {
-	lws_dll2_t		list;		/* vhd->plan_heads */
-	char			platform[96];
-	char			event_uuid[33];
-} sais_plan_head_t;
-
 struct sais_plan_pevent;
+
+/* the events of one branch of one repo, which take turns with other branches */
+typedef struct sais_plan_pbranch {
+	lws_dll2_t		list;		/* the recompute's branches */
+	lws_dll2_owner_t	cands;		/* placing: this platform's, in order */
+	const char		*repo_name;
+	const char		*ref;
+	uint64_t		newest;		/* when its newest event was made */
+	uint64_t		used_us;	/* placing: its share of the platform */
+	char			here;		/* placing: has work on the platform */
+} sais_plan_pbranch_t;
 
 typedef struct sais_plan_pplat {
 	sai_plan_platform_t	pub;		/* first: pub.list is plan.platforms */
@@ -122,7 +128,6 @@ typedef struct sais_plan_pplat {
 	sai_plat_t		*builder;	/* one online, for estimates */
 	uint64_t		known_us;	/* tasks here with history: total */
 	int			known_n;	/*   ... and how many */
-	int			idx;
 } sais_plan_pplat_t;
 
 typedef struct sais_plan_ptask {
@@ -147,39 +152,24 @@ typedef struct sais_plan_pevent {
 	sai_plan_event_t	pub;		/* first: pub.list is plan.events */
 	lws_dll2_owner_t	tasks;		/* sais_plan_ptask_t.ev_list */
 	const sai_event_t	*e;
-	uint64_t		*rem;		/* per platform idx, wallclock us */
-	uint64_t		*slack;		/* placing: per platform idx */
-	uint64_t		crit_us;
+	sais_plan_pbranch_t	*br;
 	uint64_t		created;
 	char			no_builder[96];	/* a platform nothing serves */
 } sais_plan_pevent_t;
 
 static const char *sais_plan_strategy =
-	"Each platform takes the open event with the least left to finish "
-	"anywhere, judged by what its tasks took on each platform before; a "
-	"task from a later event goes ahead only where it fits in the time "
-	"the events before it spend waiting on some other platform.  Within "
-	"an event: a task this builder already started, then the tasks that "
-	"failed on this branch last time, then the longest first where the "
-	"platform runs several at once.";
+	"On one branch, the newest push's tasks go first, and an older push's "
+	"as the newer one's on the platform are done.  Different branches take "
+	"turns on a platform, the next task going to whichever has had least "
+	"of its time.  Within a push: a task this builder already started, "
+	"then the tasks that failed on this branch last time, then the "
+	"longest first where the platform runs several at once.";
 
+/* a ref as people say it */
 static const char *
-sais_plan_fmt_dur(char *buf, size_t len, uint64_t us)
+sais_plan_ref_name(const char *ref)
 {
-	uint64_t s = us / LWS_US_PER_SEC;
-
-	if (s < 60)
-		lws_snprintf(buf, len, "%llus", (unsigned long long)s);
-	else if (s < 3600)
-		lws_snprintf(buf, len, "%llum", (unsigned long long)(s / 60));
-	else if (s < 10 * 3600)
-		lws_snprintf(buf, len, "%lluh%02llum",
-			     (unsigned long long)(s / 3600),
-			     (unsigned long long)((s / 60) % 60));
-	else
-		lws_snprintf(buf, len, "%lluh", (unsigned long long)(s / 3600));
-
-	return buf;
+	return strncmp(ref, "refs/heads/", 11) ? ref : ref + 11;
 }
 
 /*
@@ -334,37 +324,6 @@ sais_plan_failed_before(sais_plan_prevfail_t *pf, const char *taskname)
 	return 0;
 }
 
-static sais_plan_head_t *
-sais_plan_head_find(struct vhd *vhd, const char *platform)
-{
-	lws_start_foreach_dll(struct lws_dll2 *, p, vhd->plan_heads.head) {
-		sais_plan_head_t *h = lws_container_of(p, sais_plan_head_t,
-						       list);
-
-		if (!strcmp(h->platform, platform))
-			return h;
-	} lws_end_foreach_dll(p);
-
-	return NULL;
-}
-
-static void
-sais_plan_head_set(struct vhd *vhd, const char *platform, const char *ev)
-{
-	sais_plan_head_t *h = sais_plan_head_find(vhd, platform);
-
-	if (!h) {
-		h = malloc(sizeof(*h));
-		if (!h)
-			return;
-		memset(h, 0, sizeof(*h));
-		lws_strncpy(h->platform, platform, sizeof(h->platform));
-		lws_dll2_add_tail(&h->list, &vhd->plan_heads);
-	}
-
-	lws_strncpy(h->event_uuid, ev ? ev : "", sizeof(h->event_uuid));
-}
-
 static sais_plan_pplat_t *
 sais_plan_pplat(struct vhd *vhd, const char *platform)
 {
@@ -382,7 +341,6 @@ sais_plan_pplat(struct vhd *vhd, const char *platform)
 		return NULL;
 
 	lws_strncpy(pl->pub.platform, platform, sizeof(pl->pub.platform));
-	pl->idx = (int)vhd->plan.platforms.count;
 	lws_dll2_add_tail(&pl->pub.list, &vhd->plan.platforms);
 
 	return pl;
@@ -462,9 +420,9 @@ sais_plan_builder_capacity(sai_plat_t *sp)
 }
 
 /*
- * Order of candidates on one platform before placing: by event rank, then
- * continuing, then failed last time, then longest first (several at once) or
- * task order
+ * Order of candidates on one platform: the newest event first, then within
+ * an event, continuing, then failed last time, then longest first (several at
+ * once) or task order
  */
 
 static int
@@ -476,11 +434,11 @@ sais_plan_cand_compare(const lws_dll2_t *d, const lws_dll2_t *i)
 						      aux_list);
 
 	if (a->ev != b->ev) {
-		if (a->ev->crit_us != b->ev->crit_us)
-			return a->ev->crit_us > b->ev->crit_us ? 1 : -1;
+		if (a->ev->created != b->ev->created)
+			return a->ev->created < b->ev->created ? 1 : -1;
 
-		/* the newer first */
-		return a->ev->created < b->ev->created ? 1 : -1;
+		/* an event's tasks stay together */
+		return strcmp(a->ev->pub.uuid, b->ev->pub.uuid);
 	}
 
 	if (a->continuing != b->continuing)
@@ -492,20 +450,6 @@ sais_plan_cand_compare(const lws_dll2_t *d, const lws_dll2_t *i)
 		return a->est_us < b->est_us ? 1 : -1;
 
 	return strcmp(a->pub.taskname, b->pub.taskname);
-}
-
-static sais_plan_ptask_t *
-sais_plan_first_cand(sais_plan_pplat_t *pl, sais_plan_pevent_t *pev)
-{
-	lws_start_foreach_dll(struct lws_dll2 *, p, pl->cands.head) {
-		sais_plan_ptask_t *pt = lws_container_of(p, sais_plan_ptask_t,
-							 aux_list);
-
-		if (pt->ev == pev)
-			return pt;
-	} lws_end_foreach_dll(p);
-
-	return NULL;
 }
 
 static void
@@ -524,18 +468,19 @@ sais_plan_reason_task(sais_plan_ptask_t *pt, char *buf, size_t len)
 }
 
 /*
- * Put the platform's candidates in the order they should start, with ETAs,
- * given the events ranked shortest critical path first in order[]
+ * Put the platform's candidates in the order they should start, with when
+ * each should start and end.  They're already sorted, newest event first, so
+ * each branch's are in its order; the branches take turns, the next task
+ * going to the one that has had least of the platform's time.
  */
 
 static void
-sais_plan_place(struct vhd *vhd, sais_plan_pplat_t *pl,
-		sais_plan_pevent_t **order, int n_ev, uint64_t now)
+sais_plan_place(struct vhd *vhd, lws_dll2_owner_t *branches,
+		sais_plan_pplat_t *pl, uint64_t now)
 {
-	char d1[16], d2[16], tr[64], kept[96] = "";
-	uint64_t *slot, next_start;
-	sais_plan_head_t *head;
-	int c, i, j, shown = 0;
+	int c, i, shown = 0, turns = 0;
+	char tr[64], tn[64];
+	uint64_t *slot;
 
 	c = pl->pub.concurrency > 0 ? pl->pub.concurrency : 1;
 
@@ -546,6 +491,20 @@ sais_plan_place(struct vhd *vhd, sais_plan_pplat_t *pl,
 		slot[i] = now;
 
 	/* what's running on it has the first slots until it finishes */
+
+	lws_start_foreach_dll(struct lws_dll2 *, p, branches->head) {
+		sais_plan_pbranch_t *br = lws_container_of(p,
+						sais_plan_pbranch_t, list);
+
+		br->used_us	= 0;
+		br->here	= 0;
+		lws_dll2_owner_clear(&br->cands);
+	} lws_end_foreach_dll(p);
+
+	/*
+	 * What's running on it has the first slots until it finishes, and
+	 * what it still has to do counts against its branch's share
+	 */
 
 	lws_start_foreach_dll(struct lws_dll2 *, p, pl->running.head) {
 		sais_plan_ptask_t *pt = lws_container_of(p, sais_plan_ptask_t,
@@ -561,146 +520,63 @@ sais_plan_place(struct vhd *vhd, sais_plan_pplat_t *pl,
 		if (slot[m] < pt->pub.end)
 			slot[m] = pt->pub.end;
 
+		pt->ev->br->used_us += pt->remaining_us;
+
 		lws_dll2_add_tail(&pt->pub.list, &pl->pub.next);
 	} lws_end_foreach_dll(p);
 
-	/* each event's slack here: how long it can wait without finishing later */
+	/* the candidates go to their branches, keeping their order */
 
-	for (i = 0; i < n_ev; i++)
-		order[i]->slack[pl->idx] = order[i]->crit_us >
-					   order[i]->rem[pl->idx] ?
-			order[i]->crit_us - order[i]->rem[pl->idx] : 0;
-
-	/*
-	 * The event at the head last time stays there if the new head isn't
-	 * ahead of it by enough to be worth the change
-	 */
-
-	head = sais_plan_head_find(vhd, pl->pub.platform);
-	if (head && head->event_uuid[0])
-		for (i = 1; i < n_ev; i++) {
-			sais_plan_pevent_t *pe = order[i];
-
-			if (strcmp(pe->pub.uuid, head->event_uuid) ||
-			    !sais_plan_first_cand(pl, pe))
-				continue;
-
-			for (j = 0; j < i; j++)
-				if (sais_plan_first_cand(pl, order[j]))
-					break;
-			if (j == i)
-				break; /* nothing with work is ahead of it */
-
-			if (pe->crit_us > order[j]->crit_us +
-			    (order[j]->crit_us * SAIS_PLAN_HYSTERESIS_PCT) / 100)
-				break;
-
-			lws_snprintf(kept, sizeof(kept),
-				     "; kept ahead of %s %.8s, within %d%%",
-				     order[j]->e->repo_name, order[j]->e->hash,
-				     SAIS_PLAN_HYSTERESIS_PCT);
-			memmove(&order[1], &order[0], sizeof(order[0]) * (size_t)i);
-			order[0] = pe;
-			break;
-		}
-
-	while (pl->cands.count) {
-		sais_plan_ptask_t *pt = NULL, *fb = NULL;
-		int first = -1, tight = -1;
-
-		for (i = 0; i < n_ev && !pt; i++) {
-			sais_plan_ptask_t *t = sais_plan_first_cand(pl, order[i]);
-			uint64_t cost;
-
-			if (!t)
-				continue;
-
-			if (first < 0) {
-				/*
-				 * The shortest event with work here goes first,
-				 * unless something later fits in its slack
-				 */
-				first = i;
-				fb = t;
-				continue;
-			}
-
-			/*
-			 * A later event's task goes ahead only if every event
-			 * with work ahead of it can wait that long here
-			 */
-
-			cost = t->est_us / (uint64_t)c;
-			tight = -1;
-			for (j = first; j < i; j++) {
-				if (!sais_plan_first_cand(pl, order[j]))
-					continue;
-				if (order[j]->slack[pl->idx] < cost)
-					break;
-				if (tight < 0 || order[j]->slack[pl->idx] <
-						 order[tight]->slack[pl->idx])
-					tight = j;
-			}
-			if (j != i || tight < 0)
-				continue;
-
-			for (j = first; j < i; j++)
-				if (sais_plan_first_cand(pl, order[j]))
-					order[j]->slack[pl->idx] -= cost;
-
-			pt = t;
-		}
-
-		if (!pt) {
-			/* nothing fitted in the slack: the shortest event's task */
-			pt = fb;
-			tight = -1;
-		}
-
-		if (!pt) {
-			/* can't happen: every candidate belongs to an event here */
-			pt = lws_container_of(pl->cands.head, sais_plan_ptask_t,
-					      aux_list);
-			first = -1;
-			tight = -1;
-		}
+	lws_start_foreach_dll_safe(struct lws_dll2 *, p, p1, pl->cands.head) {
+		sais_plan_ptask_t *pt = lws_container_of(p, sais_plan_ptask_t,
+							 aux_list);
+		sais_plan_pbranch_t *br = pt->ev->br;
 
 		lws_dll2_remove(&pt->aux_list);
+		lws_dll2_add_tail(&pt->aux_list, &br->cands);
+		if (!br->here) {
+			br->here = 1;
+			turns++;
+		}
+	} lws_end_foreach_dll_safe(p, p1);
 
-		/* why */
+	tn[0] = '\0';
+	if (turns > 1)
+		lws_snprintf(tn, sizeof(tn), ", taking turns with %d other "
+			     "branch%s here", turns - 1,
+			     turns == 2 ? "" : "es");
+
+	/* then the rest, each taking the first slot to come free */
+
+	while (1) {
+		sais_plan_pbranch_t *br = NULL;
+		sais_plan_ptask_t *pt;
+
+		lws_start_foreach_dll(struct lws_dll2 *, p, branches->head) {
+			sais_plan_pbranch_t *b = lws_container_of(p,
+						sais_plan_pbranch_t, list);
+
+			if (!b->cands.count)
+				continue;
+			if (!br || b->used_us < br->used_us ||
+			    (b->used_us == br->used_us &&
+			     b->newest > br->newest))
+				br = b;
+		} lws_end_foreach_dll(p);
+
+		if (!br)
+			break;
+
+		pt = lws_container_of(br->cands.head, sais_plan_ptask_t,
+				      aux_list);
+		lws_dll2_remove(&pt->aux_list);
+		br->used_us += pt->est_us;
 
 		sais_plan_reason_task(pt, tr, sizeof(tr));
-
-		if (tight >= 0 && pt->ev != order[first])
-			lws_snprintf(pt->pub.reason, sizeof(pt->pub.reason),
-				     "fits ahead of %s %.8s, which waits on %s "
-				     "for %s anyway%s",
-				     order[tight]->e->repo_name,
-				     order[tight]->e->hash,
-				     order[tight]->pub.bottleneck,
-				     sais_plan_fmt_dur(d1, sizeof(d1),
-					order[tight]->slack[pl->idx] +
-					pt->est_us / (uint64_t)c),
-				     tr);
-		else if (strcmp(pt->ev->pub.bottleneck, pl->pub.platform))
-			lws_snprintf(pt->pub.reason, sizeof(pt->pub.reason),
-				     "%s %.8s: shortest to finish, %s left, "
-				     "waiting on %s%s%s",
-				     pt->ev->e->repo_name, pt->ev->e->hash,
-				     sais_plan_fmt_dur(d1, sizeof(d1),
-						       pt->ev->crit_us),
-				     pt->ev->pub.bottleneck,
-				     pt->ev == order[0] ? kept : "", tr);
-		else
-			lws_snprintf(pt->pub.reason, sizeof(pt->pub.reason),
-				     "%s %.8s: shortest to finish, %s left "
-				     "here%s%s",
-				     pt->ev->e->repo_name, pt->ev->e->hash,
-				     sais_plan_fmt_dur(d2, sizeof(d2),
-						       pt->ev->crit_us),
-				     pt->ev == order[0] ? kept : "", tr);
-
-		/* when */
+		lws_snprintf(pt->pub.reason, sizeof(pt->pub.reason),
+			     "%s %.8s: newest on %s with tasks waiting here%s%s",
+			     pt->ev->e->repo_name, pt->ev->e->hash,
+			     sais_plan_ref_name(pt->ev->e->ref), tn, tr);
 
 		if (pl->pub.online) {
 			int m = 0;
@@ -708,9 +584,8 @@ sais_plan_place(struct vhd *vhd, sais_plan_pplat_t *pl,
 			for (i = 1; i < c; i++)
 				if (slot[i] < slot[m])
 					m = i;
-			next_start = slot[m];
-			pt->pub.start = next_start;
-			pt->pub.end = next_start + pt->est_us / LWS_US_PER_SEC;
+			pt->pub.start = slot[m];
+			pt->pub.end = slot[m] + pt->est_us / LWS_US_PER_SEC;
 			slot[m] = pt->pub.end;
 		}
 
@@ -719,14 +594,7 @@ sais_plan_place(struct vhd *vhd, sais_plan_pplat_t *pl,
 			shown++;
 		} else
 			lws_dll2_add_tail(&pt->pub.list, &pl->rest);
-
-		if (shown == 1)
-			sais_plan_head_set(vhd, pl->pub.platform,
-					   pt->ev->pub.uuid);
 	}
-
-	if (!shown)
-		sais_plan_head_set(vhd, pl->pub.platform, NULL);
 
 	if (pl->pub.online) {
 		pl->pub.drain = 0;
@@ -738,17 +606,20 @@ sais_plan_place(struct vhd *vhd, sais_plan_pplat_t *pl,
 	}
 }
 
+/* does any of pev's tasks, running or not, run on pl? */
+
 static int
-sais_plan_pevent_compare(const void *a, const void *b)
+sais_plan_event_uses(const sais_plan_pevent_t *pev, const sais_plan_pplat_t *pl)
 {
-	const sais_plan_pevent_t *x = *(sais_plan_pevent_t * const *)a,
-				 *y = *(sais_plan_pevent_t * const *)b;
+	lws_start_foreach_dll(struct lws_dll2 *, p, pev->tasks.head) {
+		const sais_plan_ptask_t *pt = lws_container_of(p,
+						sais_plan_ptask_t, ev_list);
 
-	if (x->crit_us != y->crit_us)
-		return x->crit_us > y->crit_us ? 1 : -1;
+		if (pt->pl == pl)
+			return 1;
+	} lws_end_foreach_dll(p);
 
-	/* the newer first */
-	return x->created < y->created ? 1 : -1;
+	return 0;
 }
 
 /*
@@ -774,11 +645,10 @@ sais_plan_tick_cb(lws_sorted_usec_list_t *sul);
 static void
 sais_plan_recompute(struct vhd *vhd)
 {
-	sais_plan_pevent_t *order[SAIS_PLAN_EVENTS];
 	uint64_t now = (uint64_t)lws_now_secs();
+	lws_dll2_owner_t o, branches;
 	struct lwsac *ac_ev = NULL;
-	lws_dll2_owner_t o;
-	int n, n_ev = 0, any_running = 0;
+	int n, any_running = 0;
 	char pf[128];
 
 	lwsac_free(&vhd->plan_ac);
@@ -786,6 +656,7 @@ sais_plan_recompute(struct vhd *vhd)
 	memset(&vhd->plan, 0, sizeof(vhd->plan));
 	vhd->plan_dirty = 0;
 	vhd->plan_made = lws_now_usecs();
+	lws_dll2_owner_clear(&branches);
 
 	/* the platforms with a builder online, and what each can run at once */
 
@@ -855,6 +726,33 @@ sais_plan_recompute(struct vhd *vhd)
 		pev->e		= e;
 		pev->created	= e->created;
 		lws_strnncpy(pev->pub.uuid, e->uuid, 32, sizeof(pev->pub.uuid));
+
+		/* its branch: the events come newest first */
+
+		lws_start_foreach_dll(struct lws_dll2 *, q, branches.head) {
+			sais_plan_pbranch_t *br = lws_container_of(q,
+						sais_plan_pbranch_t, list);
+
+			if (!strcmp(br->repo_name, e->repo_name) &&
+			    !strcmp(br->ref, e->ref)) {
+				pev->br = br;
+				break;
+			}
+		} lws_end_foreach_dll(q);
+
+		if (!pev->br) {
+			pev->br = lwsac_use_zero(&vhd->plan_ac,
+						 sizeof(*pev->br), 4096);
+			if (!pev->br) {
+				sqlite3_finalize(sm);
+				sai_event_db_close(&vhd->sqlite3_cache, &pdb);
+				goto bail;
+			}
+			pev->br->repo_name	= e->repo_name;
+			pev->br->ref		= e->ref;
+			pev->br->newest		= e->created;
+			lws_dll2_add_tail(&pev->br->list, &branches);
+		}
 
 		while (sqlite3_step(sm) == SQLITE_ROW) {
 			const char *bn = (const char *)sqlite3_column_text(sm, 3),
@@ -1058,101 +956,54 @@ sais_plan_recompute(struct vhd *vhd)
 	}
 
 	/*
-	 * Each event's time left on each platform, and so its critical path:
-	 * the platform it will finish last on
+	 * Each platform's queue, newest event first on each branch, the
+	 * branches taking turns, and when each entry should run
 	 */
-
-	lws_start_foreach_dll(struct lws_dll2 *, p, vhd->plan.events.head) {
-		sais_plan_pevent_t *pev = lws_container_of(p, sais_plan_pevent_t,
-							   pub.list);
-		size_t sz = sizeof(uint64_t) * (vhd->plan.platforms.count + 1);
-
-		pev->rem = lwsac_use_zero(&vhd->plan_ac, sz, 4096);
-		pev->slack = lwsac_use_zero(&vhd->plan_ac, sz, 4096);
-		if (!pev->rem || !pev->slack)
-			goto bail;
-
-		lws_start_foreach_dll(struct lws_dll2 *, q, pev->tasks.head) {
-			sais_plan_ptask_t *pt = lws_container_of(q,
-						sais_plan_ptask_t, ev_list);
-
-			pev->rem[pt->pl->idx] += pt->pub.running ?
-					pt->remaining_us : pt->est_us;
-		} lws_end_foreach_dll(q);
-
-		lws_start_foreach_dll(struct lws_dll2 *, q,
-				      vhd->plan.platforms.head) {
-			sais_plan_pplat_t *pl = lws_container_of(q,
-						sais_plan_pplat_t, pub.list);
-
-			if (!pev->rem[pl->idx])
-				continue;
-
-			if (!pl->pub.online) {
-				if (!pev->no_builder[0])
-					lws_strncpy(pev->no_builder,
-						    pl->pub.platform,
-						    sizeof(pev->no_builder));
-				continue;
-			}
-
-			pev->rem[pl->idx] /= (uint64_t)pl->pub.concurrency;
-			if (pev->rem[pl->idx] > pev->crit_us) {
-				pev->crit_us = pev->rem[pl->idx];
-				lws_strncpy(pev->pub.bottleneck, pl->pub.platform,
-					    sizeof(pev->pub.bottleneck));
-			}
-		} lws_end_foreach_dll(q);
-
-		if (n_ev < SAIS_PLAN_EVENTS)
-			order[n_ev++] = pev;
-	} lws_end_foreach_dll(p);
-
-	qsort(order, (size_t)n_ev, sizeof(order[0]), sais_plan_pevent_compare);
-
-	/* each platform's queue, in order, and when each entry should run */
 
 	lws_start_foreach_dll(struct lws_dll2 *, p, vhd->plan.platforms.head) {
 		sais_plan_pplat_t *pl = lws_container_of(p, sais_plan_pplat_t,
 							 pub.list);
-		sais_plan_pevent_t *mine[SAIS_PLAN_EVENTS];
-		int i;
 
-		/* the candidates in order, so each event's first is first */
 		lws_start_foreach_dll_safe(struct lws_dll2 *, q, q1,
 					   pl->cands.head) {
 			lws_dll2_remove(q);
 			lws_dll2_add_sorted(q, &pl->cands, sais_plan_cand_compare);
 		} lws_end_foreach_dll_safe(q, q1);
 
-		for (i = 0; i < n_ev; i++)
-			mine[i] = order[i];
-
-		sais_plan_place(vhd, pl, mine, n_ev, now);
+		sais_plan_place(vhd, &branches, pl, now);
 	} lws_end_foreach_dll(p);
 
-	/* when each event should be done, and what it's waiting on */
+	/*
+	 * When each event should be done: when its last task should end.  The
+	 * platform that is on is what it's waiting on, and the newer events on
+	 * its branch with work there are what it's behind, the other branches
+	 * with work there what it takes turns with.  plan.events is newest
+	 * first.
+	 */
 
 	lws_start_foreach_dll(struct lws_dll2 *, p, vhd->plan.events.head) {
 		sais_plan_pevent_t *pev = lws_container_of(p, sais_plan_pevent_t,
 							   pub.list);
-		int plats = 0;
+		sais_plan_pplat_t *last = NULL;
+		int others = 0, newer = 0, turns = 0;
+		size_t w = 0;
 
 		lws_start_foreach_dll(struct lws_dll2 *, q, pev->tasks.head) {
 			sais_plan_ptask_t *pt = lws_container_of(q,
 						sais_plan_ptask_t, ev_list);
 
-			if (pt->pub.end > pev->pub.eta)
+			if (!pt->pl->pub.online) {
+				if (!pev->no_builder[0])
+					lws_strncpy(pev->no_builder,
+						    pt->pl->pub.platform,
+						    sizeof(pev->no_builder));
+				continue;
+			}
+
+			if (!last || pt->pub.end > pev->pub.eta) {
 				pev->pub.eta = pt->pub.end;
-		} lws_end_foreach_dll(q);
-
-		lws_start_foreach_dll(struct lws_dll2 *, q,
-				      vhd->plan.platforms.head) {
-			sais_plan_pplat_t *pl = lws_container_of(q,
-						sais_plan_pplat_t, pub.list);
-
-			if (pev->rem[pl->idx])
-				plats++;
+				last = pt->pl;
+			}
 		} lws_end_foreach_dll(q);
 
 		if (pev->no_builder[0]) {
@@ -1162,9 +1013,78 @@ sais_plan_recompute(struct vhd *vhd)
 			lws_snprintf(pev->pub.why, sizeof(pev->pub.why),
 				     "no builder online for %s",
 				     pev->no_builder);
-		} else if (plats > 1)
-			lws_snprintf(pev->pub.why, sizeof(pev->pub.why),
-				     "waiting on %s", pev->pub.bottleneck);
+			continue;
+		}
+
+		if (!last)
+			continue;
+
+		lws_strncpy(pev->pub.bottleneck, last->pub.platform,
+			    sizeof(pev->pub.bottleneck));
+
+		lws_start_foreach_dll(struct lws_dll2 *, q, pev->tasks.head) {
+			sais_plan_ptask_t *pt = lws_container_of(q,
+						sais_plan_ptask_t, ev_list);
+
+			if (pt->pl != last)
+				others = 1;
+		} lws_end_foreach_dll(q);
+
+		/* the newer pushes on its branch with work there */
+
+		lws_start_foreach_dll(struct lws_dll2 *, q,
+				      vhd->plan.events.head) {
+			sais_plan_pevent_t *ne = lws_container_of(q,
+						sais_plan_pevent_t, pub.list);
+
+			if (ne == pev)
+				break;
+			if (ne->br == pev->br && sais_plan_event_uses(ne, last))
+				newer++;
+		} lws_end_foreach_dll(q);
+
+		/* the other branches with work there */
+
+		lws_start_foreach_dll(struct lws_dll2 *, q, branches.head) {
+			sais_plan_pbranch_t *br = lws_container_of(q,
+						sais_plan_pbranch_t, list);
+
+			if (br == pev->br)
+				continue;
+
+			lws_start_foreach_dll(struct lws_dll2 *, r,
+					      vhd->plan.events.head) {
+				sais_plan_pevent_t *ne = lws_container_of(r,
+						sais_plan_pevent_t, pub.list);
+
+				if (ne->br == br &&
+				    sais_plan_event_uses(ne, last)) {
+					turns++;
+					break;
+				}
+			} lws_end_foreach_dll(r);
+		} lws_end_foreach_dll(q);
+
+		if (others)
+			w += (size_t)lws_snprintf(pev->pub.why + w,
+					sizeof(pev->pub.why) - w,
+					"waiting on %s", last->pub.platform);
+		if (newer)
+			w += (size_t)lws_snprintf(pev->pub.why + w,
+					sizeof(pev->pub.why) - w,
+					"%sbehind %d newer push%s to %s",
+					w ? ", " : "", newer,
+					newer == 1 ? "" : "es",
+					sais_plan_ref_name(pev->e->ref));
+		if (turns)
+			w += (size_t)lws_snprintf(pev->pub.why + w,
+					sizeof(pev->pub.why) - w,
+					"%staking turns with %d other branch%s",
+					w ? ", " : "", turns,
+					turns == 1 ? "" : "es");
+		if (others && (newer || turns))
+			lws_snprintf(pev->pub.why + w, sizeof(pev->pub.why) - w,
+				     " there");
 	} lws_end_foreach_dll(p);
 
 	vhd->plan.generated = now;
@@ -1439,14 +1359,6 @@ sais_plan_destroy(struct vhd *vhd)
 				   vhd->plan_prevfails.head) {
 		sais_plan_prevfail_destroy(lws_container_of(p,
 						sais_plan_prevfail_t, list));
-	} lws_end_foreach_dll_safe(p, p1);
-
-	lws_start_foreach_dll_safe(struct lws_dll2 *, p, p1,
-				   vhd->plan_heads.head) {
-		sais_plan_head_t *h = lws_container_of(p, sais_plan_head_t, list);
-
-		lws_dll2_remove(&h->list);
-		free(h);
 	} lws_end_foreach_dll_safe(p, p1);
 
 	lwsac_free(&vhd->plan_ac);

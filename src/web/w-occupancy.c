@@ -34,16 +34,18 @@
  * what this is for finding.  The busy share is the whole machine's, whatever
  * was running on it, another event's steps included.
  *
- * An event can be built in more than one go: some of it, then hours later the
- * rest, when what stopped it was fixed or somebody asked for it again.  The
- * hours between aren't time anything was kept waiting on a machine, and drawn
- * to scale they squash everything else into slivers.  So a stretch of
+ * An event isn't always being built: a newer push to its branch goes first on
+ * every platform, so an older event can sit with nothing running anywhere
+ * until that's done, and it can be built in more than one go, some of it, then
+ * hours later the rest, when what stopped it was fixed or somebody asked for
+ * it again.  None of that is time this event kept a machine waiting, and
+ * drawn to scale it squashes everything else into slivers.  So a stretch of
  * SAIW_OCC_CUT_MS or more in which none of the event's steps was sampled on
  * any machine is cut out: what follows it is placed straight after what came
  * before it, machines' spans and busy shares don't count it, and the answer
- * says where the cuts are and how long each was so they can be shown.  It's
- * longer than anything the planner holds a step back for, so a wait that's
- * the planner's doing is always shown.
+ * says where the cuts are and how long each was so they can be shown.  Time
+ * a machine sat idle while the event had steps running elsewhere is never
+ * cut, that's what this is for finding.
  *
  * Nothing is kept between requests: the samples are indexed by task and by
  * machine and time, an answer is a few dozen short reads.
@@ -60,11 +62,14 @@
 #define SAIW_OCC_SLICES			240
 /* builders sample this often, a slice is a multiple of it */
 #define SAIW_OCC_SAMPLE_MS		5000
-/* nothing of the event's sampled anywhere for this long is cut out */
-#define SAIW_OCC_CUT_MS			(30 * 60 * 1000)
+/*
+ * nothing of the event's sampled anywhere for this long is cut out: a few
+ * samples, so the gap between one of its steps and the next isn't
+ */
+#define SAIW_OCC_CUT_MS			(3 * 60 * 1000)
 /* the most cuts an answer has, the longest ones */
-#define SAIW_OCC_CUTS			8
-/* how finely we look for them */
+#define SAIW_OCC_CUTS			64
+/* how finely we look for them, a gap of two of these always shows */
 #define SAIW_OCC_CUT_BUCKET_MS		60000
 
 typedef struct saiw_occ_machine {

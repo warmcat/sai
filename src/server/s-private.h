@@ -483,7 +483,6 @@ struct vhd {
 	struct lwsac		*plan_ac_ev;	/* the events it refers to */
 	lws_dll2_owner_t	plan_ests;	/* sais_plan_est_t */
 	lws_dll2_owner_t	plan_prevfails;	/* sais_plan_prevfail_t */
-	lws_dll2_owner_t	plan_heads;	/* sais_plan_head_t */
 	lws_sorted_usec_list_t	sul_plan;	/* coalesced recompute */
 	lws_sorted_usec_list_t	sul_plan_tick;	/* while something runs */
 	lws_sorted_usec_list_t	sul_plan_send;	/* rate-limited broadcast */

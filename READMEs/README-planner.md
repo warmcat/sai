@@ -160,6 +160,14 @@ run, and it counts as idle: time a machine sits between an event's steps is
 what this is for finding.  The busy share is the whole machine's, so on a
 machine building two events at once each event's strip shows both.
 
+A stretch of 3 minutes or more with none of the event's steps running on any
+machine, as while a newer push to its branch went first, or when the rest of it was
+built hours later, isn't time the event kept a machine waiting, so it's cut
+out: the time axis goes straight on from where its steps ran again, and the
+machines' spans and busy shares don't count it.  Each cut is a dashed line
+down the rows, and they're listed, or summed up when there are many, under
+them.
+
 sai-web answers the browser's `com.warmcat.sai.occupancy` for an event it may
 see from the samples db directly, read-only, see `src/web/w-occupancy.c`.
 
@@ -479,25 +487,27 @@ guess, and one that took over a day not counted at all; else across every
 platform, else 5 minutes; the plan marks it a guess whichever it got.  A task part way
 through counts only the steps it has left, and a running one what should be
 left of it; one past its estimate is given a tenth of what it has taken so
-far.  From
-that each open event has a known amount left on each platform, and since an
-event is finished when its slowest platform is, the platform it will finish
-last on is its bottleneck and the time left there its critical path.  That
-is also the event's ETA.
+far.
 
 A platform's queue is then made in this order:
 
- - **the event with the shortest critical path first.**  It's the push that
-   can be finished soonest, so the most pushes get their result soonest, and
-   a small push on one repo isn't held up by a big one on another.  This
-   replaces the repos taking turns on a platform, which did the same job
-   with less to go on.
+ - **on one branch, the newest push first.**  A later push to the same
+   branch of the same repo is essentially a replacement for the one before:
+   whoever pushed it has probably found a problem in the first and cares
+   much more about the second.  The older push's tasks on the platform run
+   as the newer push's tasks there are done, so if it's left alone it still
+   finishes, later, and anything it finds is still found.
 
- - **a task of a later event goes ahead only where it fits.**  An event whose
-   finish waits on some other platform has that long to spare here, and a
-   task that runs here first in that time doesn't delay it, so the slack of
-   every event ahead is spent on tasks that fit in it.  Spending it brings
-   the later event's finish forward for nothing.
+ - **different branches take turns.**  A push to `main-dev` and one to
+   `v5.1-stable` have different consumers, and either may matter as much as
+   the other, so neither waits for the other.  Each task the platform starts
+   goes to whichever branch has had the least of its time: what the
+   branch's running tasks there still have to do, and what has been queued
+   for it ahead, each by what it should take.  So a branch whose tasks are
+   long gets fewer of them, not more of the time, and a branch pushed to
+   while another has the platform's slots full gets the slots as they come
+   free until it has caught up.  On a tie the branch pushed to last goes
+   first.  Another repo is another branch in this.
 
  - **within an event:** a task this builder already started and is waiting
    to continue, since its earlier steps' work is in the job dir; then the
@@ -505,9 +515,17 @@ A platform's queue is then made in this order:
    as it can; then the longest first when the platform runs several at once,
    else in task order.
 
- - **the head stays put.**  The event at the head of a platform's queue stays
-   there until another's critical path beats it by 10%, so the head doesn't
-   change between events that are close every time a row lands.
+Each platform's queue is then run on from now: what's running keeps its
+slots until it should be done, and each queued task takes the first slot to
+come free, which says when it should start and end.  An event's ETA is when
+its last task should end, and the platform that's on is what it's waiting
+on.  A push puts the ETA of every older push to the same branch with work
+where it has back by what it adds there, and each further push does the
+same; a push to another branch puts it back by the share of the platform's
+time that branch takes.  As their tasks finish the ETAs come back in.  The
+tooltip on an ETA says, for the platform it's waiting on, how many newer
+pushes to its branch it's behind and how many other branches it's taking
+turns with.
 
 A task this builder already started and that is waiting for its next step is
 offered before the plan is consulted, as before.  Whether a step actually
@@ -537,8 +555,8 @@ at most every 5 seconds.
 The reason a task was chosen goes in its log when it's offered, eg
 
 ```
-planner: libwebsockets 5f39aa48: shortest to finish, 12m left, waiting on freertos-espidf/xl6-esp32/gcc; failed last time on this branch
-planner: fits ahead of libwebsockets 0c5b0d5f, which waits on rocky9/x86_64-amd/gcc for 25m anyway; longest first, 2 run at once
+planner: libwebsockets 5f39aa48: newest on main-dev with tasks waiting here; failed last time on this branch
+planner: libwebsockets 0c5b0d5f: newest on v5.1-stable with tasks waiting here, taking turns with 1 other branch here; longest first, 2 run at once
 ```
 
 What makes a plan change: a task starting, finishing or failing, a metrics

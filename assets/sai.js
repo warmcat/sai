@@ -3543,8 +3543,10 @@ function sai_problems_toggle(gid)
  * there to its last; a slice nothing was sampled in is one the machine had
  * none of the event's steps running in, so it's idle.
  *
- * A long stretch with none of the event's steps running anywhere, as when
- * the rest of it was built hours later, is cut out by sai-web: the slices are
+ * A stretch with none of the event's steps running anywhere, as while a newer
+ * push to its branch went first, or when the rest of it was built hours later, is
+ * cut out by sai-web, so the axis goes on from where its steps ran again with
+ * no gap: the slices are
  * of "span_ms", the time without the cuts, and "cuts" says how far into that
  * each is and how long it was.  A cut is a dashed line down every row, and is
  * listed under them.
@@ -3700,16 +3702,35 @@ function sai_occ_cuts_svg(o)
 /* what was cut, in words, for under the rows */
 function sai_occ_cuts_text(o)
 {
-	var s = "", n, c;
+	var s = "", n, c, all = 0, l = 0;
 
-	for (n = 0; o.cuts && n < o.cuts.length; n++) {
-		c = o.cuts[n];
-		s += (n ? ", " : "") + sai_occ_dur(c.ms) + " from " +
-		     sai_occ_hhmm(sai_occ_time(o, c.at_ms) - c.ms) + " to " +
-		     sai_occ_hhmm(sai_occ_time(o, c.at_ms));
+	if (!o.cuts || !o.cuts.length)
+		return "";
+
+	/* a few are listed, more are summed up with the longest */
+	if (o.cuts.length <= 3) {
+		for (n = 0; n < o.cuts.length; n++) {
+			c = o.cuts[n];
+			s += (n ? ", " : "") + sai_occ_dur(c.ms) + " from " +
+			     sai_occ_hhmm(sai_occ_time(o, c.at_ms) - c.ms) +
+			     " to " + sai_occ_hhmm(sai_occ_time(o, c.at_ms));
+		}
+
+		return "┆ cut, nothing of this running anywhere: " + s;
 	}
 
-	return s ? "┆ cut, nothing of this running anywhere: " + s : "";
+	for (n = 0; n < o.cuts.length; n++) {
+		all += o.cuts[n].ms;
+		if (o.cuts[n].ms > o.cuts[l].ms)
+			l = n;
+	}
+	c = o.cuts[l];
+
+	return "┆ " + o.cuts.length + " cuts, nothing of this running " +
+	       "anywhere, " + sai_occ_dur(all) + " in all, the longest " +
+	       sai_occ_dur(c.ms) + " from " +
+	       sai_occ_hhmm(sai_occ_time(o, c.at_ms) - c.ms) + " to " +
+	       sai_occ_hhmm(sai_occ_time(o, c.at_ms));
 }
 
 /*
