@@ -202,7 +202,16 @@ saib_spm_disconnected_log(struct sai_plat_server *spm)
 	char cause[96], up[24], rx[24], tx[24];
 	lws_usec_t now = lws_now_usecs();
 
-	lws_ss_close_cause(spm->ss, cause, sizeof(cause));
+	/*
+	 * When it's us destroying the stream, eg, when the builder stops,
+	 * lws_ss_destroy() has already NULLed spm->ss by the time it tells us
+	 * the connection it had is DISCONNECTED.  There's no close cause on a
+	 * handle we no longer have, and asking for one crashed every stop.
+	 */
+	if (spm->ss)
+		lws_ss_close_cause(spm->ss, cause, sizeof(cause));
+	else
+		lws_strncpy(cause, "the stream was destroyed", sizeof(cause));
 
 	lws_snprintf(up, sizeof(up), "%llds", spm->us_connected ?
 		     (long long)((now - spm->us_connected) /
