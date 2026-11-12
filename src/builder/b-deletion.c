@@ -49,6 +49,7 @@
 #include <Shlobj.h>
 #include <processthreadsapi.h>
 #include <handleapi.h>
+#include <wchar.h>
 
 
 #if !defined(PATH_MAX)
@@ -67,6 +68,172 @@
 
 #if defined(LWS_WITH_STUB)
 
+#if defined(WIN32)
+
+/*
+ * Windows rm -rf
+ *
+ * A build tree's deepest paths come close to MAX_PATH already: MSBuild puts
+ * its tracking logs in <target>.dir\Debug\<target>.<hash>.tlog\, under a name
+ * made of the target name again.  Moving the job dir aside to delete it makes
+ * its name 31 chars longer, which takes those over the limit, and nothing
+ * using a narrow path can reach them then: our path buffer truncated them, the
+ * unlink got ENOENT, and the dir moved aside stayed forever, retried and
+ * failing every pass.  Explorer can't delete them either.
+ *
+ * So walk and delete it with the wide APIs on an extended-length (\\?\) path,
+ * which has no MAX_PATH limit.  A junction or symlink is removed itself, never
+ * followed: whatever it points to is not ours to delete.
+ */
+
+#define SAI_RM_RF_WPATH_MAX	32768
+
+static void
+sai_rm_rf_w_fail(const char *what, const wchar_t *wp)
+{
+	DWORD err = GetLastError();
+	char p[1024];
+
+	if (!WideCharToMultiByte(CP_UTF8, 0, wp, -1, p, (int)sizeof(p),
+				 NULL, NULL))
+		lws_strncpy(p, "(unprintable)", sizeof(p));
+
+	lwsl_notice("%s: %s %s failed: 0x%lx\n", __func__, what, p,
+		    (unsigned long)err);
+}
+
+/*
+ * wp holds the dir's path, of length len, in a buffer of SAI_RM_RF_WPATH_MAX
+ * wchars that we extend in place for its entries.  Returns 0 if the dir and
+ * everything in it is gone.
+ */
+
+static int
+sai_rm_rf_w(wchar_t *wp, size_t len)
+{
+	WIN32_FIND_DATAW fd;
+	int ret = 0;
+	HANDLE h;
+
+	if (len + 3 > SAI_RM_RF_WPATH_MAX)
+		return -1;
+
+	memcpy(wp + len, L"\\*", 3 * sizeof(wchar_t));
+	h = FindFirstFileExW(wp, FindExInfoBasic, &fd, FindExSearchNameMatch,
+			     NULL, FIND_FIRST_EX_LARGE_FETCH);
+	wp[len] = L'\0';
+
+	if (h != INVALID_HANDLE_VALUE) {
+		do {
+			size_t nl = wcslen(fd.cFileName);
+
+			if (!wcscmp(fd.cFileName, L".") ||
+			    !wcscmp(fd.cFileName, L".."))
+				continue;
+
+			if (len + 1 + nl + 1 > SAI_RM_RF_WPATH_MAX) {
+				ret = -1;
+				continue;
+			}
+
+			wp[len] = L'\\';
+			memcpy(wp + len + 1, fd.cFileName,
+			       (nl + 1) * sizeof(wchar_t));
+
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
+				SetFileAttributesW(wp, FILE_ATTRIBUTE_NORMAL);
+
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+				/* the link itself, not where it points */
+				if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ?
+						!RemoveDirectoryW(wp) :
+						!DeleteFileW(wp)) {
+					sai_rm_rf_w_fail("unlink", wp);
+					ret = -1;
+				}
+			} else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+				if (sai_rm_rf_w(wp, len + 1 + nl))
+					ret = -1;
+			} else if (!DeleteFileW(wp)) {
+				sai_rm_rf_w_fail("unlink", wp);
+				ret = -1;
+			}
+
+			wp[len] = L'\0';
+
+		} while (FindNextFileW(h, &fd));
+
+		FindClose(h);
+	}
+
+	SetFileAttributesW(wp, FILE_ATTRIBUTE_NORMAL);
+	if (!RemoveDirectoryW(wp)) {
+		if (GetLastError() != ERROR_FILE_NOT_FOUND &&
+		    GetLastError() != ERROR_PATH_NOT_FOUND)
+			sai_rm_rf_w_fail("rmdir", wp);
+		ret = -1;
+	}
+
+	return ret;
+}
+
+/*
+ * Delete the dir at the narrow \p path and everything in it.  Returns 0 if it
+ * is gone, 1 if it was not there in the first place, or -1 if some or all of
+ * it could not be deleted.
+ */
+
+static int
+sai_rm_rf(const char *path)
+{
+	wchar_t rel[MAX_PATH], *wp;
+	size_t pre = 4;
+	DWORD n;
+	int ret;
+
+	/* the narrow path came from the ANSI APIs, so is in the ANSI codepage */
+	if (!MultiByteToWideChar(CP_ACP, 0, path, -1, rel, MAX_PATH))
+		return -1;
+
+	wp = malloc(SAI_RM_RF_WPATH_MAX * sizeof(wchar_t));
+	if (!wp)
+		return -1;
+
+	/*
+	 * \\?\ paths are taken literally, so it must be made absolute and
+	 * have its '/' turned into '\' first, which GetFullPathNameW does.
+	 * A UNC path \\server\share\... becomes \\?\UNC\server\share\...
+	 */
+
+	memcpy(wp, L"\\\\?\\", 4 * sizeof(wchar_t));
+	n = GetFullPathNameW(rel, SAI_RM_RF_WPATH_MAX - 8, wp + 4, NULL);
+	if (!n || n >= SAI_RM_RF_WPATH_MAX - 8) {
+		free(wp);
+		return -1;
+	}
+
+	if (wp[4] == L'\\' && wp[5] == L'\\') {
+		/* \\?\\\server\.. -> \\?\UNC\server\.. */
+		memmove(wp + 8, wp + 6, (n - 2 + 1) * sizeof(wchar_t));
+		memcpy(wp + 4, L"UNC\\", 4 * sizeof(wchar_t));
+		pre = 8;
+		n -= 2;
+	}
+
+	if (GetFileAttributesW(wp) == INVALID_FILE_ATTRIBUTES &&
+	    (GetLastError() == ERROR_FILE_NOT_FOUND ||
+	     GetLastError() == ERROR_PATH_NOT_FOUND))
+		ret = 1;
+	else
+		ret = sai_rm_rf_w(wp, pre + n);
+
+	free(wp);
+
+	return ret;
+}
+
+#else
+
 static int
 sai_rm_rf_cb(const char *dirpath, void *user, struct lws_dir_entry *lde)
 {
@@ -81,23 +248,17 @@ sai_rm_rf_cb(const char *dirpath, void *user, struct lws_dir_entry *lde)
 
 	if (lde->type == LDOT_DIR) {
 		lws_dir(path, user, sai_rm_rf_cb);
-#if defined(WIN32)
-		SetFileAttributesA(path, FILE_ATTRIBUTE_NORMAL);
-#endif
 		if (rmdir(path))
 			lwsl_notice("%s: rmdir %s failed: errno %d (%s)\n", __func__, path, errno, strerror(errno));
 	} else {
-		if (unlink(path)) {
-#if defined(WIN32)
-			SetFileAttributesA(path, FILE_ATTRIBUTE_NORMAL);
-			if (unlink(path))
-#endif
-				lwsl_notice("%s: unlink %s failed: errno %d (%s)\n", __func__, path, errno, strerror(errno));
-		}
+		if (unlink(path))
+			lwsl_notice("%s: unlink %s failed: errno %d (%s)\n", __func__, path, errno, strerror(errno));
 	}
 
 	return 0;
 }
+
+#endif
 
 /*
  * Shared between sai_deletion_worker() (whose frame never returns while the
@@ -141,7 +302,9 @@ child_lejp_cb(struct lejp_ctx *ctx, char reason)
 
 	if (reason == LEJPCB_VAL_STR_END && !strcmp(ctx->path, "delete")) {
 		char full_path[PATH_MAX], pur[96];
+#if !defined(WIN32)
 		struct lws_dir_info di;
+#endif
 		struct stat st;
 		const char *dp;
 
@@ -183,21 +346,25 @@ child_lejp_cb(struct lejp_ctx *ctx, char reason)
 		 * removal directly and report a missing job dir from the
 		 * rmdir() errno instead.
 		 */
+		lwsl_notice("%s: performing rm -rf %s\n", __func__, full_path);
+
+#if defined(WIN32)
+		/* Errors are logged by sai_rm_rf_w() */
+		if (sai_rm_rf(full_path) == 1)
+			lwsl_notice("%s: job dir %s not found\n",
+				    __func__, full_path);
+#else
 		memset(&di, 0, sizeof(di));
 		di.dirpath = full_path;
 		di.cb = sai_rm_rf_cb;
 		di.do_toplevel_cb = 1;
 
-		lwsl_notice("%s: performing rm -rf %s\n", __func__, full_path);
-
 		/* Errors are logged by sai_rm_rf_cb. */
 		lws_dir_via_info(&di);
-#if defined(WIN32)
-		SetFileAttributesA(full_path, FILE_ATTRIBUTE_NORMAL);
-#endif
 		if (rmdir(full_path) && errno == ENOENT)
 			lwsl_notice("%s: job dir %s not found (errno %d)\n",
 				    __func__, full_path, errno);
+#endif
 
 		if (!stat(full_path, &st))
 			lwsl_notice("%s: top level dir %s still exists\n", __func__, full_path);
