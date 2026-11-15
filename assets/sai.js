@@ -3561,7 +3561,9 @@ var sai_occ = {
 	event: null,	/* the event we asked about */
 	o: null,	/* what we were told */
 	open: 0,	/* showing the rows */
-	asked: 0	/* when we last asked, ms */
+	asked: 0,	/* when we last asked, ms */
+	live: 0,	/* the event may still be sampled, so the answer grows */
+	timer: null	/* to ask again while the event builds */
 };
 
 /* while the event is building there's more each time we look */
@@ -3628,13 +3630,83 @@ function sai_occ_request(uuid)
 		sai_occ.asked = Date.now();
 }
 
-/* the tasks pane was drawn again for this event, which it is as tasks change */
-function sai_occ_attach(uuid)
+/*
+ * Whether an event in this state may still have steps sampled, so what we
+ * were told about it can grow: anything but finished one way or another
+ */
+function sai_occ_state_live(ev_state)
 {
-	if (sai_occ.event !== uuid ||
-	    Date.now() - sai_occ.asked > SAI_OCC_REASK_MS)
+	return ev_state !== 3 /* SAIES_SUCCESS */ &&
+	       ev_state !== 4 /* SAIES_FAIL */ &&
+	       ev_state !== 5 /* SAIES_CANCELLED */ &&
+	       ev_state !== 7 /* SAIES_DELETED */;
+}
+
+function sai_occ_stale()
+{
+	return Date.now() - sai_occ.asked > SAI_OCC_REASK_MS;
+}
+
+/*
+ * The tasks pane is only drawn again when its tasks change, which they may
+ * not for a long time while long steps run, so while the event may still
+ * grow we ask again by ourselves, for the closed strip's figures as much as
+ * for the rows.  While the page can't be seen, we wait until it can be
+ * again; either way only one ask per SAI_OCC_REASK_MS.
+ */
+function sai_occ_arm()
+{
+	var want = sai_occ.live && !!sai_occ.event;
+
+	if (!want) {
+		if (sai_occ.timer) {
+			clearTimeout(sai_occ.timer);
+			sai_occ.timer = null;
+		}
+		return;
+	}
+
+	if (!sai_occ.timer)
+		sai_occ.timer = setTimeout(sai_occ_tick, SAI_OCC_REASK_MS);
+}
+
+function sai_occ_tick()
+{
+	sai_occ.timer = null;
+
+	/* the strip went away with the event's tasks pane */
+	if (!document.getElementById("sai_occ"))
+		return;
+
+	if (!document.hidden && sai_occ_stale())
+		sai_occ_request(sai_occ.event);
+	sai_occ_arm();
+}
+
+/* the page can be seen again */
+function sai_occ_freshen()
+{
+	if (sai_occ.live && sai_occ.event &&
+	    !document.hidden && sai_occ_stale() &&
+	    document.getElementById("sai_occ"))
+		sai_occ_request(sai_occ.event);
+	sai_occ_arm();
+}
+
+document.addEventListener("visibilitychange", sai_occ_freshen);
+
+/* the tasks pane was drawn again for this event, which it is as tasks change */
+function sai_occ_attach(uuid, ev_state)
+{
+	var live = sai_occ_state_live(ev_state) ? 1 : 0,
+	    /* it just finished: get the end of it, however recently we asked */
+	    ended = sai_occ.event === uuid && sai_occ.live && !live;
+
+	if (sai_occ.event !== uuid || ended || sai_occ_stale())
 		sai_occ_request(uuid);
+	sai_occ.live = live;
 	sai_occ_render();
+	sai_occ_arm();
 }
 
 function sai_occ_rx(jso)
@@ -4182,7 +4254,7 @@ function render_selected_event_tasks(o) {
 		container.innerHTML = s;
 
 		sai_problems_attach(e.uuid, e.state, e.adhoc);
-		sai_occ_attach(e.uuid);
+		sai_occ_attach(e.uuid, e.state);
 		pp = document.getElementById("sai_problems");
 		if (pp)
 			pp.scrollTop = p_top;
