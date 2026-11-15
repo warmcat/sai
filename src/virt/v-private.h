@@ -47,6 +47,16 @@ typedef struct sai_virt_ops {
 #define SAIV_LEFT_EMPTY_HOLD_US		(30 * LWS_US_PER_SEC)
 #define SAIV_LEFT_EMPTY_HOLD_MAX_US	(15 * 60 * LWS_US_PER_SEC)
 
+/*
+ * Where we keep what we know of our running VMs by default, see state_dir.
+ * It only matters while they run: none of them outlives the host's uptime.
+ */
+#if defined(__APPLE__)
+#define SAIV_STATE_DIR			"/Users/Shared/sai-virt"
+#else
+#define SAIV_STATE_DIR			"/dev/shm"
+#endif
+
 /* the most sai platforms one basis VM's builder can offer */
 #define SAIV_MAX_PLATFORMS		8
 
@@ -59,7 +69,11 @@ typedef struct saiv_plat {
 	 */
 	char			platforms[SAIV_MAX_PLATFORMS][128];
 	int			count_platforms;
-	char			base_image[128];
+	/*
+	 * libvirt: the basis domain's disk image.  vz: the basis VM's bundle
+	 * directory, see v-vz.c.
+	 */
+	char			base_image[256];
 	char			overlay_size[32];
 
 	int			wait_magnification;
@@ -117,6 +131,15 @@ struct sai_virt {
 	const char		*perms;		/* user:group */
 	int			port;		/* port builders reach us on */
 
+	/*
+	 * Where we keep what we know of our running VMs, for a sai-virt that
+	 * starts while they run, see v-token.c; and for the vz backend, the
+	 * VMs' own disks.  "state_dir" in the conf, else SAIV_STATE_DIR.
+	 */
+	const char		*state_dir;
+	/* vz: the helper that runs each VM, "vz_helper" in the conf */
+	const char		*vz_helper;
+
 	/* fleet secret shared with sai-server ("link-key" in conf) */
 	const char		*link_key;
 
@@ -148,7 +171,11 @@ LWS_SS_USER_TYPEDEF
 
 extern struct sai_virt virt;
 extern const lws_ss_info_t ssi_saiv_server_link_t;
+#if defined(__APPLE__)
+extern const sai_virt_ops_t ops_vz;
+#else
 extern const sai_virt_ops_t ops_libvirt;
+#endif
 extern const struct lws_protocols virt_protocols[];
 
 int saiv_config(struct sai_virt *virt, const char *d);
@@ -172,6 +199,19 @@ saiv_vm_left_empty(saiv_vm_t *vm);
 
 saiv_vm_t *
 saiv_find_vm(const char *name);
+
+saiv_plat_t *
+saiv_vm_name_is_ours(struct sai_virt *virt, const char *name, int *idx);
+
+int
+saiv_vm_adopt(struct sai_virt *virt, saiv_plat_t *vp, const char *name,
+	      int idx);
+
+/* v-mac.c */
+
+int
+saiv_vm_mac(const struct sai_virt *virt, const saiv_vm_t *vm, int nic,
+	    uint8_t mac[6]);
 
 /* v-token.c */
 

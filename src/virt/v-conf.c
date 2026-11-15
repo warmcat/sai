@@ -159,6 +159,8 @@ static const char * const paths_global[] = {
 	"max_vms",
 	"bind",
 	"port",
+	"state_dir",
+	"vz_helper",
 };
 
 enum {
@@ -167,6 +169,8 @@ enum {
 	VJG_MAX_VMS,
 	VJG_BIND,
 	VJG_PORT,
+	VJG_STATE_DIR,
+	VJG_VZ_HELPER,
 };
 
 static signed char
@@ -207,6 +211,14 @@ saiv_conf_global_cb(struct lejp_ctx *ctx, char reason)
 
 		case VJG_PORT:
 			v->port = atoi(ctx->buf);
+			break;
+
+		case VJG_STATE_DIR:
+			v->state_dir = strdup(ctx->buf);
+			break;
+
+		case VJG_VZ_HELPER:
+			v->vz_helper = strdup(ctx->buf);
 			break;
 		}
 	}

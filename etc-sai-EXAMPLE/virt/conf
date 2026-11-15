@@ -4,6 +4,14 @@
         "hostname":     "virt-host-1",
         "max_vms":      4,
 
+        # Optional: where we keep what we know of our running VMs, so a
+        # sai-virt restarted while they run carries on with them.  Default
+        # /dev/shm, or on macOS /Users/Shared/sai-virt, where the VMs' disks
+        # go too: on macOS it must be on the same APFS volume as the basis
+        # VM bundles.  See README-sai-virt.md
+        #
+        # "state_dir":  "/Users/Shared/sai-virt",
+
         # the fleet-wide secret sai-server's "link-key" pvo also has;
         # the server refuses our connection without it
         #

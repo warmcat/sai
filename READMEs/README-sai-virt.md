@@ -64,6 +64,8 @@ sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.ta
 * **bind**: The interface name, or address, to listen on for the builders in the VMs: the bridge of the libvirt network they're on, `virbr0` for libvirt's `default` network.  Without it, `sai-virt` warns, and listens on every interface.
 * **port**: The port to listen on for the builders, default 8000.  The builders' `sai-power` url has to match.
 * **servers**: Array of `sai-server` WebSocket endpoints to connect to.
+* **state_dir**: Optional: where `sai-virt` keeps what it knows of its running VMs, so a `sai-virt` that's restarted carries on with them (see section 5).  It's created, readable only by `sai-virt`, if it isn't there.  Default `/dev/shm`, or on macOS `/Users/Shared/sai-virt`, where it also holds the VMs' disks, see section 6.
+* **vz_helper**: macOS only, optional: the path of `sai-vz`, default where it's installed, see section 6.
 
 The name `sai-virt` reports to `sai-server` as its power controller is the host's hostname.
 
@@ -359,7 +361,7 @@ What an event builds in a VM is whatever was pushed.  A VM may build as many tas
 
 The builder's `-E` does that from inside the VM, but the builder runs as the same user as the build steps, so it's theirs to subvert.  What holds a VM to its event is `sai-server`, with `sai-virt`'s help, and neither is in the VM:
 
-1. `sai-virt` gives each VM it spawns an id and a random token.  The id says which instance of the VM's name it is, since names are used again; the token is that instance's alone.  Both are kept in `/dev/shm/<vm>.token`, readable only by `sai-virt`, so a `sai-virt` that's restarted carries on with its running VMs, and are deleted with the VM.
+1. `sai-virt` gives each VM it spawns an id and a random token.  The id says which instance of the VM's name it is, since names are used again; the token is that instance's alone.  Both are kept in `<state_dir>/<vm>.token`, readable only by `sai-virt`, so a `sai-virt` that's restarted carries on with its running VMs, and are deleted with the VM.
 2. When the builder in the VM starts, after `/whoami` has told it which VM it is and before it connects to anything else or runs any task, it asks `sai-virt` for `/token/<vm>`.  `sai-virt` answers only the VM itself, which it knows by the address the request comes from.
 3. `sai-virt` tells `sai-server` its VMs, on its `/power` link: each one's name and id, and its token once its builder has asked for it.
 4. The builder authenticates to `sai-server` with the token, in place of the fleet's `link-key`.  A link that came in on a VM's token may only register platforms under that VM's name.  And once a VM's builder has a token, nothing may register under that VM's name without it.
@@ -373,3 +375,138 @@ Untrusted events, from notifications signed with one of `sai-server`'s `notifica
 
 Updating: `sai-server`, `sai-virt` and the builder in the images can be updated in any order.  An older `sai-server` ignores what `sai-virt` tells it about its VMs, and doesn't know tokens, so builders in VMs still need `link-key` until it's updated.  An older `sai-virt` has no `/token`, and the builder carries on with `link-key`.  An older builder never asks for its token, so `sai-virt` never tells `sai-server` of one, and the VM is taken for what it says it is.
 
+
+## 6. macOS hosts: Virtualization.framework
+
+On a Mac with Apple silicon, `sai-virt` runs macOS VMs with Apple's Virtualization.framework instead of libvirt.  Everything above about how VMs are given work, held to one event, identified, kept alive and destroyed is the same; what's different is how a basis VM is made and how a VM is run.
+
+The framework can only be used from Objective-C or Swift, and a VM lives only as long as the process that started it.  So `sai-virt` runs each VM with a helper, `sai-vz`, built and installed alongside it on macOS, and leaves it running: as with libvirt, the VMs carry on if `sai-virt` is restarted, and the `sai-virt` after it takes them on again.  `sai-vz` is signed at build and at install with the `com.apple.security.virtualization` entitlement, without which the framework won't run a VM; an ad-hoc signature is enough, no developer account is needed.  `sai-vz` needs macOS 13 or later.
+
+macOS lets a Mac run at most 2 macOS VMs at once, so `max_vms` is at most 2.  Each VM also needs the memory its basis VM is given, which, on a Mac with little RAM, makes 1 the practical limit.
+
+### 6.1 Running sai-virt
+
+Run `sai-virt` as an ordinary user, not root, from a LaunchAgent in that user's session, eg, with that user logged in automatically at boot, rather than as a LaunchDaemon: the framework is meant for apps in a user's session.  The conf is still read from `/etc/sai/virt/conf` and `/etc/sai/virt/conf.d/`, which that user has to be able to read, and nobody else, since the conf has the `link-key`.
+
+`scripts/com.warmcat.sai-virt.plist` is a LaunchAgent for it: copy it to `~/Library/LaunchAgents/` of that user, and `launchctl load` it.  Each `sai-vz` is started in a session of its own, so that stopping `sai-virt` doesn't stop its VMs, and the plist sets `AbandonProcessGroup`, so launchd doesn't go looking for them either.
+
+The VMs are on the framework's NAT network.  The Mac is `192.168.64.1` on it, on the bridge `bridge100`, which only exists while a VM is running: set `"bind": "bridge100"`, and `sai-virt` keeps trying to listen on it until it's there.  macOS's own DHCP server gives the VMs their addresses, and lists them in `/var/db/dhcpd_leases`, which is how `sai-virt` knows which VM a request comes from.  If the macOS application firewall is on, allow `sai-virt` incoming connections.
+
+### 6.2 A basis VM
+
+A basis VM is a directory, its "bundle", holding
+
+|file|what it is|
+|---|---|
+|`disk.img`|its disk|
+|`aux.img`|its macOS auxiliary storage, ie, its NVRAM|
+|`hw-model`|the hardware model it was installed for|
+|`machine-id`|its machine identifier|
+|`config.json`|`{"cpus": 4, "memory_mb": 4096}`, which you can change|
+
+Make one by installing macOS in it from a restore image (`.ipsw`).  `sai-vz ipsw-url` asks Apple where the newest one this Mac can run in a VM is, and prints its url, so you can download it with, eg, `curl`.  It's around 15GB.  Then install it:
+
+```bash
+mkdir -p ~/vms
+curl -L -o ~/vms/restore.ipsw "$(sai-vz ipsw-url)"
+sai-vz install ~/vms/macos-basis ~/vms/restore.ipsw \
+        --disk-gb 80 --cpus 4 --memory-mb 4096
+```
+
+Give the VM memory with the host in mind: on an 8GB Mac, 4096 leaves the host the other half.
+
+which takes a while, saying how far it got every 10s.  The disk is sparse: it only takes the space macOS and what you install use.  The bundle has to be on the same APFS volume as `state_dir`, see 6.3.
+
+Then run it in a window, as the user `sai-virt` runs as, to set it up:
+
+```bash
+sai-vz run ~/vms/macos-basis
+```
+
+It needs a window because a newly installed macOS starts in Setup Assistant, which can only be gone through on its screen.  So run it in a GUI session on the Mac, at its console or over Screen Sharing: from an ssh session, it can't open one.  The VMs `sai-virt` spawns from the basis VM don't have a window, see 6.3.
+
+Go through macOS's setup, making an admin user, then in the VM:
+
+ - in System Settings, turn on Remote Login (ssh) if you want it, and make sure the VM never sleeps, eg, `sudo pmset -a sleep 0 displaysleep 0 disksleep 0`
+ - install the Xcode command line tools, or Xcode, and whatever else your builds need
+ - make the `sai` user, and build and install libwebsockets and sai, as for any macOS builder
+ - set up `sai-builder` as in 3.4, with its conf, `/etc/sai/builder/conf`, like this, only readable by root:
+
+```json
+{
+        "perms":        "sai:nobody",
+        "home":         "/Users/sai",
+        "host":         "macos-basis",
+        "sai-power":    "http://192.168.64.1:8000",
+
+        "platforms": [
+                {
+                        "name":         "macos-sequoia/aarch64-apple-m1/llvm",
+                        "instances":    1,
+                        "servers": [ "wss://libwebsockets.org:4444/sai/builder" ]
+                }
+        ]
+}
+```
+
+   `host` is only a placeholder, as in 3.4; `sai-power` is the Mac on the VMs' network, with the `port` in `sai-virt`'s conf; and there's **no `link-key`**, see section 5.  The platforms are the ones the VMs offer, and have to be the conf.d file's, see 6.3.
+
+ - start `sai-builder` at boot with launchd, `scripts/com.warmcat.sai-builder.plist` copied to `/Library/LaunchDaemons/` and `sudo launchctl load`ed, with `-E` or `-O` (see 3.4) added after `sai-builder` in its `ProgramArguments`:
+
+```xml
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/sai-builder</string>
+        <string>-E</string>
+    </array>
+```
+
+   A macOS VM is slow to boot, so `-E`, which boots once for each event rather than for each task, is usually better.
+
+Shut macOS down from inside when you're done.  Closing the window asks the guest to shut down, as the power button would.
+
+While `sai-vz run` has the basis VM, it holds the bundle's `lock`, and `sai-virt` won't spawn VMs from it.  Unlike with libvirt, VMs that are already running are safe: each VM's disk is its own copy, see 6.3.
+
+### 6.3 How a VM is spawned on macOS
+
+The conf.d file for the platform is as in section 2, with `base_image` the basis VM's bundle directory; `overlay_size` isn't used.  Eg, `/etc/sai/virt/conf.d/macos`:
+
+```json
+{
+        "name":         "macos-15",
+        "platform":     "macos-sequoia/aarch64-apple-m1/llvm",
+        "base_image":   "/Users/sai/vms/macos-basis"
+}
+```
+
+To spawn `sai-vm-<name>-<n>`, `sai-virt` copies the bundle to `<state_dir>/sai-vm-<name>-<n>/` with `clonefile()`: on APFS that takes no time and no space, the VM's files sharing the basis VM's blocks until the VM writes them, so the VM's disk only takes what it changes.  `clonefile()` only works within one volume, so `state_dir` has to be on the basis bundles' APFS volume.  The VM's NIC gets a MAC made the same way as for libvirt, see section 4.
+
+It then starts `sai-vz boot` on the copy, which runs the VM without a window.  Its disk writes aren't flushed to the Mac's disk, since nothing of the VM is kept.  `sai-vz` holds `lock` in the VM's directory for as long as it runs, the lock taken by `sai-virt` before `sai-vz` starts and handed to it.  That the lock is held is how `sai-virt`, or the `sai-virt` after it, knows the VM runs.  What `sai-vz` says goes in `sai-vz.log` there, and when a VM stops without `sai-virt` stopping it, `sai-virt` logs the end of it.
+
+To destroy the VM, `sai-virt` sends `sai-vz` SIGTERM, which stops the VM, and if it hasn't gone a second later, kills it, which takes the VM with it.  Then it deletes the VM's directory.
+
+### 6.4 Moving a Mac's builder into VMs
+
+A Mac that runs `sai-builder` itself, as a static builder, can build in VMs instead, offering the same platforms.
+
+1. Make the basis VM as in 6.2, its builder conf's `platforms` the same as the Mac's own builder's in its `/etc/sai/builder/conf`, so the VMs are given the same tasks.
+2. On the Mac, give `sai-virt` its global conf, `/etc/sai/virt/conf`, readable only by the user it runs as, since it has the `link-key`.  `max_vms` is 1 on a Mac with little RAM, see above:
+
+```json
+{
+        "link-key":     "<the fleet link secret>",
+        "max_vms":      1,
+        "bind":         "bridge100",
+        "port":         8000,
+
+        "servers": [
+                {
+                        "url": "wss://libwebsockets.org:4444/sai/power"
+                }
+        ]
+}
+```
+
+3. Add the platform's conf.d file as in 6.3, and start `sai-virt` as in 6.1.  With a task for the platform waiting, its log shows `Picked platform ...`, the VM's log is in `<state_dir>/sai-vm-<name>-0/sai-vz.log`, and `sai-vm-<name>-0` turns up in sai-web's builder list.
+4. Stop the Mac's own `sai-builder`, `sudo launchctl unload -w /Library/LaunchDaemons/com.warmcat.sai-builder.plist`, the `-w` stopping it starting at boot too.  Until then, the two share the platform's trusted tasks; untrusted events' tasks only go to the VMs anyway.
+5. Once the Mac's own builder shows as offline in sai-web, remove it there with its context menu's "Delete Builder".

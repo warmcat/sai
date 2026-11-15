@@ -161,29 +161,16 @@ saiv_libvirt_log_disk_sources(const char *xml)
 }
 
 /*
- * The MACs of a VM's NICs are made from our host name, its VM name and which
- * NIC it is, so a VM slot has the same MACs every time it's spawned.
- *
- * With new random ones each time, to the DHCP server every spawn was a
- * client it had never seen: it had to find it an address, often checking
- * first that nothing answered on it, and every spawn left another lease
- * held until it expired, shrinking the pool.  A burst of spawns at once
- * waited many seconds for their addresses.  A client it knows, it gives its
- * address straight back.
- *
- * They're locally administered unicast, from a hash, so they don't clash
- * with real NICs, or other virt hosts' VMs on the same network.
- *
- * The basis domain's MACs in xml are overwritten in place.  Returns nonzero
- * if they couldn't be made, then the caller should remove them instead.
+ * Give the VM's NICs their MACs, see saiv_vm_mac(): the basis domain's in xml
+ * are overwritten in place.  Returns nonzero if they couldn't be made, then
+ * the caller should remove them instead.
  */
 
 static int
 saiv_libvirt_set_macs(struct sai_virt *virt, saiv_vm_t *vm, char *xml)
 {
-	struct lws_genhash_ctx ctx;
-	uint8_t h[LWS_GENHASH_LARGEST];
-	char *p = xml, seed[160];
+	char *p = xml;
+	uint8_t h[6];
 	int nic = 0, n;
 
 	while ((p = strstr(p, "<mac address='"))) {
@@ -191,19 +178,8 @@ saiv_libvirt_set_macs(struct sai_virt *virt, saiv_vm_t *vm, char *xml)
 		if (strlen(p) < 18 || p[17] != '\'')
 			return 1;
 
-		n = lws_snprintf(seed, sizeof(seed), "%s/%s/%d", virt->hostname,
-				 vm->name, nic++);
-		if (lws_genhash_init(&ctx, LWS_GENHASH_TYPE_SHA256))
+		if (saiv_vm_mac(virt, vm, nic++, h))
 			return 1;
-		if (lws_genhash_update(&ctx, seed, (size_t)n)) {
-			lws_genhash_destroy(&ctx, NULL);
-			return 1;
-		}
-		if (lws_genhash_destroy(&ctx, h))
-			return 1;
-
-		/* locally administered, unicast */
-		h[0] = (uint8_t)((h[0] & 0xfc) | 0x02);
 
 		/* exactly the 17 chars of the old one, without a NUL */
 		for (n = 0; n < 6; n++) {
@@ -212,81 +188,6 @@ saiv_libvirt_set_macs(struct sai_virt *virt, saiv_vm_t *vm, char *xml)
 		}
 		p += 17;
 	}
-
-	return 0;
-}
-
-/*
- * Is this a domain name we would generate, ie, "sai-vm-<plat name>-<n>"?
- * If so, return the platform, and its index in *idx.
- */
-
-static saiv_plat_t *
-saiv_libvirt_name_is_ours(struct sai_virt *virt, const char *name, int *idx)
-{
-	char pfx[96];
-	size_t n;
-
-	lws_start_foreach_dll(struct lws_dll2 *, d, virt->plat_owner.head) {
-		saiv_plat_t *vp = lws_container_of(d, saiv_plat_t, list);
-		const char *q;
-
-		n = (size_t)lws_snprintf(pfx, sizeof(pfx), "sai-vm-%s-",
-					 vp->name);
-		if (strncmp(name, pfx, n) || !name[n])
-			continue;
-
-		for (q = name + n; *q >= '0' && *q <= '9'; q++)
-			;
-		if (!*q && q - (name + n) < 6) {
-			*idx = atoi(name + n);
-			return vp;
-		}
-	} lws_end_foreach_dll(d);
-
-	return NULL;
-}
-
-/*
- * A VM of ours left running by the sai-virt before us, eg, it was restarted
- * to update it, or it crashed.  Its builder may well be in the middle of a
- * task: destroying the VM would lose it.  Its name says which of our
- * platforms it's for and its index, so we can carry on with it as if we had
- * spawned it.  It may still be booting, so it gets as long to contact us as
- * a VM we just spawned; after that, its builder polling /stay keeps it alive
- * like any other.
- */
-
-static int
-saiv_libvirt_adopt(struct sai_virt *virt, saiv_plat_t *vp, const char *name,
-		   int idx)
-{
-	saiv_vm_t *vm;
-
-	lws_start_foreach_dll(struct lws_dll2 *, d, vp->vm_owner.head) {
-		vm = lws_container_of(d, saiv_vm_t, list);
-		if (vm->vm_index == idx)
-			return 1; /* can't happen: we just started */
-	} lws_end_foreach_dll(d);
-
-	vm = malloc(sizeof(*vm));
-	if (!vm)
-		return 1;
-
-	memset(vm, 0, sizeof(*vm));
-	vm->plat = vp;
-	vm->vm_index = idx;
-	lws_strncpy(vm->name, name, sizeof(vm->name));
-	lws_dll2_add_tail(&vm->list, &vp->vm_owner);
-	virt->running_vms++;
-
-	/* which instance it is, and what it's for, as we left it */
-	saiv_vm_token_load(vm);
-
-	lws_sul_schedule(virt->context, 0, &vm->sul_timeout,
-			 saiv_vm_timeout_cb, SAIV_VM_FIRST_CONTACT_US);
-
-	lwsl_notice("%s: carrying on with running VM %s\n", __func__, name);
 
 	return 0;
 }
@@ -316,7 +217,7 @@ ops_libvirt_init(struct sai_virt *virt)
 		saiv_plat_t *vp;
 		int idx, state, reason;
 
-		vp = name ? saiv_libvirt_name_is_ours(virt, name, &idx) : NULL;
+		vp = name ? saiv_vm_name_is_ours(virt, name, &idx) : NULL;
 		if (!vp) {
 			virDomainFree(doms[i]);
 			continue;
@@ -324,7 +225,7 @@ ops_libvirt_init(struct sai_virt *virt)
 
 		if (virDomainGetState(doms[i], &state, &reason, 0) == 0 &&
 		    state == VIR_DOMAIN_RUNNING &&
-		    !saiv_libvirt_adopt(virt, vp, name, idx)) {
+		    !saiv_vm_adopt(virt, vp, name, idx)) {
 			virDomainFree(doms[i]);
 			continue;
 		}
@@ -354,8 +255,8 @@ ops_libvirt_spawn(struct sai_virt *virt, struct saiv_vm *vm)
 	char overlay_path[256];
 	char orig_name_tag[128];
 	char new_name_tag[128];
-	char orig_source_tag[256];
-	char new_source_tag[256];
+	char orig_source_tag[320];
+	char new_source_tag[320];
 	const char *shm_pool_xml = "<pool type='dir'><name>sai_shm</name><target><path>/dev/shm</path></target></pool>";
 
 	lwsl_notice("%s: Spawning ephemeral VM %s for platform: %s (base %s)\n", 

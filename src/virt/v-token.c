@@ -20,8 +20,9 @@
  * is for once it has given it a task.
  *
  * We may be restarted while VMs are running, and carry on with them: what we
- * know of each is kept beside its overlay, in /dev/shm/<vm>.token, for the
- * sai-virt after us.
+ * know of each is kept in our state_dir, as <vm>.token, for the sai-virt
+ * after us.  By default that's beside the libvirt backend's overlays in
+ * /dev/shm, see SAIV_STATE_DIR.
  */
 
 #include <libwebsockets.h>
@@ -36,7 +37,7 @@
 static void
 saiv_vm_token_path(const saiv_vm_t *vm, char *path, size_t len)
 {
-	lws_snprintf(path, len, "/dev/shm/%s.token", vm->name);
+	lws_snprintf(path, len, "%s/%s.token", virt.state_dir, vm->name);
 }
 
 /* len random bytes as 2 x len hex chars and a NUL */
@@ -64,7 +65,7 @@ saiv_vm_random_hex(char *dest, size_t len)
 void
 saiv_vm_token_save(const saiv_vm_t *vm)
 {
-	char path[128], buf[SAI_VM_TOKEN_LEN + 96];
+	char path[256], buf[SAI_VM_TOKEN_LEN + 96];
 	size_t n;
 	int fd;
 
@@ -92,7 +93,7 @@ saiv_vm_token_save(const saiv_vm_t *vm)
 void
 saiv_vm_token_forget(const saiv_vm_t *vm)
 {
-	char path[128];
+	char path[256];
 
 	saiv_vm_token_path(vm, path, sizeof(path));
 	unlink(path);
@@ -148,7 +149,7 @@ saiv_vm_token_new(saiv_vm_t *vm)
 void
 saiv_vm_token_load(saiv_vm_t *vm)
 {
-	char path[128], buf[SAI_VM_TOKEN_LEN + 96], *line[4], *p;
+	char path[256], buf[SAI_VM_TOKEN_LEN + 96], *line[4], *p;
 	struct stat st;
 	ssize_t n;
 	int fd, i;

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN"
+    "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  sai-virt on macOS: a LaunchAgent, in ~/Library/LaunchAgents/ of the user it
+  runs as, see section 6.1 of READMEs/README-sai-virt.md.
+
+  AbandonProcessGroup: the sai-vz helpers running the VMs carry on when
+  sai-virt stops, eg, to be updated, and the sai-virt after it takes them on.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.warmcat.sai-virt</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/sai-virt</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>AbandonProcessGroup</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/tmp/sai-virt.log</string>
+</dict>
+</plist>

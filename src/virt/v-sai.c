@@ -13,6 +13,8 @@
 #include <string.h>
 #include <signal.h>
 #include <unistd.h>
+#include <errno.h>
+#include <sys/stat.h>
 
 #include "v-private.h"
 
@@ -98,16 +100,33 @@ int main(int argc, const char **argv)
 	/* Parse platforms from /etc/sai/virt/conf.d */
 	saiv_config(&virt, "/etc/sai/virt/conf.d");
 
-	/*
-	 * After the platforms are known, so it can recognize VMs left over
-	 * from a previous run.  If the hypervisor isn't reachable now, the
-	 * ops reconnect on demand later.
-	 */
-	virt.ops = &ops_libvirt;
-	virt.ops->init(&virt);
-
 	/* Parse global configuration from /etc/sai/virt/conf */
 	saiv_config_global(&virt, "/etc/sai/virt/conf");
+
+	/*
+	 * What we know of our running VMs is only ours: their tokens are in
+	 * there.  /dev/shm is the system's, and is there already.
+	 */
+	if (!virt.state_dir)
+		virt.state_dir = SAIV_STATE_DIR;
+	if (mkdir(virt.state_dir, 0700) && errno != EEXIST) {
+		lwsl_err("%s: unable to create state_dir %s: errno %d\n",
+			 __func__, virt.state_dir, errno);
+		return 1;
+	}
+
+	/*
+	 * After the platforms and our state_dir are known, so it can
+	 * recognize VMs left over from a previous run.  If the hypervisor
+	 * isn't reachable now, the ops reconnect on demand later.
+	 */
+#if defined(__APPLE__)
+	virt.ops = &ops_vz;
+#else
+	virt.ops = &ops_libvirt;
+#endif
+	if (virt.ops->init(&virt) < 0)
+		return 1;
 
 	/*
 	 * The listener the builders in our VMs talk to.  Nothing on it is
@@ -174,7 +193,7 @@ int main(int argc, const char **argv)
 			 * Leave the VM running: we're usually exiting to be
 			 * restarted, eg, to update us, and its builder may be
 			 * in the middle of a task.  The sai-virt after us
-			 * carries on with it, see ops_libvirt_init().
+			 * carries on with it, see the ops' init.
 			 */
 			lws_dll2_remove(v);
 			lws_sul_cancel(&vm->sul_timeout);

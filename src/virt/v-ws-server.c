@@ -61,6 +61,81 @@ saiv_vm_reap(saiv_vm_t *vm, const char *why)
 	saiv_vms_tell_servers();
 }
 
+/*
+ * Is this a VM name we would generate, ie, "sai-vm-<plat name>-<n>"?
+ * If so, return the platform, and its index in *idx.
+ */
+
+saiv_plat_t *
+saiv_vm_name_is_ours(struct sai_virt *virt, const char *name, int *idx)
+{
+	char pfx[96];
+	size_t n;
+
+	lws_start_foreach_dll(struct lws_dll2 *, d, virt->plat_owner.head) {
+		saiv_plat_t *vp = lws_container_of(d, saiv_plat_t, list);
+		const char *q;
+
+		n = (size_t)lws_snprintf(pfx, sizeof(pfx), "sai-vm-%s-",
+					 vp->name);
+		if (strncmp(name, pfx, n) || !name[n])
+			continue;
+
+		for (q = name + n; *q >= '0' && *q <= '9'; q++)
+			;
+		if (!*q && q - (name + n) < 6) {
+			*idx = atoi(name + n);
+			return vp;
+		}
+	} lws_end_foreach_dll(d);
+
+	return NULL;
+}
+
+/*
+ * A VM of ours left running by the sai-virt before us, eg, it was restarted
+ * to update it, or it crashed.  Its builder may well be in the middle of a
+ * task: destroying the VM would lose it.  Its name says which of our
+ * platforms it's for and its index, so we can carry on with it as if we had
+ * spawned it.  It may still be booting, so it gets as long to contact us as
+ * a VM we just spawned; after that, its builder polling /stay keeps it alive
+ * like any other.
+ */
+
+int
+saiv_vm_adopt(struct sai_virt *virt, saiv_plat_t *vp, const char *name,
+		   int idx)
+{
+	saiv_vm_t *vm;
+
+	lws_start_foreach_dll(struct lws_dll2 *, d, vp->vm_owner.head) {
+		vm = lws_container_of(d, saiv_vm_t, list);
+		if (vm->vm_index == idx)
+			return 1; /* can't happen: we just started */
+	} lws_end_foreach_dll(d);
+
+	vm = malloc(sizeof(*vm));
+	if (!vm)
+		return 1;
+
+	memset(vm, 0, sizeof(*vm));
+	vm->plat = vp;
+	vm->vm_index = idx;
+	lws_strncpy(vm->name, name, sizeof(vm->name));
+	lws_dll2_add_tail(&vm->list, &vp->vm_owner);
+	virt->running_vms++;
+
+	/* which instance it is, and what it's for, as we left it */
+	saiv_vm_token_load(vm);
+
+	lws_sul_schedule(virt->context, 0, &vm->sul_timeout,
+			 saiv_vm_timeout_cb, SAIV_VM_FIRST_CONTACT_US);
+
+	lwsl_notice("%s: carrying on with running VM %s\n", __func__, name);
+
+	return 0;
+}
+
 void
 saiv_vm_destroy_cb(lws_sorted_usec_list_t *sul)
 {
