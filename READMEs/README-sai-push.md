@@ -28,7 +28,9 @@ branches:
  - For each target branch, the newest successful event on a source branch
    mapping to it is the one promoted.  That's the latest known-good commit,
    even if newer events are still building or failed.  Ad-hoc events (admin
-   scratch builds from the web UI) are never promoted.
+   scratch builds from the web UI) are never promoted, nor are untrusted
+   events, whose notification can claim any fetch url, branch and hash, see
+   "Trusted and untrusted notifications" in README.md.
 
  - An event whose notification arrived before the one last promoted to that
    target is never promoted over it.  This is remembered across restarts,

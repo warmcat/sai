@@ -144,9 +144,11 @@ sais_problems_history(struct vhd *vhd, const char *event_uuid,
 	int64_t created;
 	int n, m, nk = 0;
 
+	/* untrusted events can say they're any repo's, they don't count */
 	if (sqlite3_prepare_v2(vhd->server.pdb, "SELECT repo_name, created "
 			       "FROM events WHERE uuid = ? AND "
-			       "ifnull(adhoc,0) = 0", -1, &sm, NULL) !=
+			       "ifnull(adhoc,0) = 0 AND ifnull(untrusted,0) = 0",
+			       -1, &sm, NULL) !=
 								SQLITE_OK)
 		return;
 	sqlite3_bind_text(sm, 1, event_uuid, -1, SQLITE_TRANSIENT);

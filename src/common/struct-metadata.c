@@ -304,6 +304,7 @@ const lws_struct_map_t lsm_event[] = {
 	LSM_UNSIGNED	(sai_event_t, adhoc,		"adhoc"),
 	LSM_UNSIGNED	(sai_event_t, idle,		"idle"),
 	LSM_UNSIGNED	(sai_event_t, pruned,		"pruned"),
+	LSM_UNSIGNED	(sai_event_t, untrusted,	"untrusted"),
 	LSM_JO_LIST	(sai_event_t, watcher_owner, sai_watcher_t, list,
 			 NULL, lsm_watcher,		"watchers"),
 };
@@ -326,6 +327,7 @@ const lws_struct_map_t lsm_feed_item[] = {
 	LSM_UNSIGNED	(sai_feed_item_t, received,		"received"),
 	LSM_SIGNED	(sai_feed_item_t, state,		"state"),
 	LSM_SIGNED	(sai_feed_item_t, adhoc,		"adhoc"),
+	LSM_SIGNED	(sai_feed_item_t, untrusted,		"untrusted"),
 	LSM_UNSIGNED	(sai_feed_item_t, tasks_total,		"tasks_total"),
 	LSM_UNSIGNED	(sai_feed_item_t, tasks_ok,		"tasks_ok"),
 	LSM_UNSIGNED	(sai_feed_item_t, tasks_bad,		"tasks_bad"),

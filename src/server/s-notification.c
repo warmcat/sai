@@ -1096,6 +1096,22 @@ sais_saifile_casual(struct vhd *vhd, const sai_event_t *e, const char *saifile,
 	return n;
 }
 
+/*
+ * The hmacs of a notification that didn't get as far as checking them
+ */
+
+void
+sais_notification_hmacs_destroy(struct pss *pss)
+{
+	int n;
+
+	for (n = 0; n < SAIS_NOTIFICATION_KEYS_MAX; n++)
+		if (pss->hmac_live & (1u << n))
+			lws_genhmac_destroy(&pss->hmac[n], NULL);
+
+	pss->hmac_live = 0;
+}
+
 int
 sai_notification_file_upload_cb(void *data, const char *name,
 				const char *filename, char *buf, int len,
@@ -1104,7 +1120,7 @@ sai_notification_file_upload_cb(void *data, const char *name,
 	struct pss *pss = (struct pss *)data;
 	lws_dll2_owner_t owner;
 	uint8_t result[64];
-	int m;
+	int m, matched;
 
 	switch (state) {
 	case LWS_UFS_OPEN:
@@ -1112,19 +1128,30 @@ sai_notification_file_upload_cb(void *data, const char *name,
 		lejp_construct(&pss->ctx, sai_notification_lejp_cb,
 			       pss, paths, LWS_ARRAY_SIZE(paths));
 
-		if (lws_genhmac_init(&pss->hmac, pss->hmac_type,
-				      (uint8_t *)pss->vhd->notification_key,
-				      strlen(pss->vhd->notification_key))) {
-			lwsl_err("%s: failed to init hmac\n", __func__);
+		/*
+		 * We don't know which of our keys signed it until we see which
+		 * hmac matches at the end, so we make one with each
+		 */
+		sais_notification_hmacs_destroy(pss);
+		for (m = 0; m < pss->vhd->nkeys_count; m++) {
+			if (lws_genhmac_init(&pss->hmac[m], pss->hmac_type,
+					     (const uint8_t *)pss->vhd->nkeys[m].key,
+					     pss->vhd->nkeys[m].len)) {
+				lwsl_err("%s: failed to init hmac\n", __func__);
+				sais_notification_hmacs_destroy(pss);
 
-			return -1;
+				return -1;
+			}
+			pss->hmac_live = (uint8_t)(pss->hmac_live | (1u << m));
 		}
 		break;
 	case LWS_UFS_FINAL_CONTENT:
 	case LWS_UFS_CONTENT:
 		lwsl_notice("%s: LWS_UFS_[]CONTENT: %p %p, \n", __func__, pss, buf);
-		if (len && lws_genhmac_update(&pss->hmac, buf, (unsigned int)len))
-			return -1;
+		for (m = 0; len && m < pss->vhd->nkeys_count; m++)
+			if (lws_genhmac_update(&pss->hmac[m], buf,
+					       (unsigned int)len))
+				return -1;
 
 		m = lejp_parse(&pss->ctx, (uint8_t *)buf, len);
 		if (m < 0 && m != LEJP_CONTINUE) {
@@ -1138,15 +1165,31 @@ sai_notification_file_upload_cb(void *data, const char *name,
 		if (state != LWS_UFS_FINAL_CONTENT)
 			break;
 
-		lws_genhmac_destroy(&pss->hmac, result);
+		/*
+		 * Which key signed it, if any of them did, says if we trust
+		 * what it has us build.  We look at every one, so how long it
+		 * takes doesn't say which matched.
+		 */
+		matched = -1;
+		for (m = 0; m < pss->vhd->nkeys_count; m++) {
+			lws_genhmac_destroy(&pss->hmac[m], result);
+			pss->hmac_live = (uint8_t)(pss->hmac_live & ~(1u << m));
 
-		if (lws_timingsafe_bcmp(result, pss->notification_sig,
-				(uint32_t)lws_genhmac_size(pss->hmac_type))) {
+			if (!lws_timingsafe_bcmp(result, pss->notification_sig,
+				    (uint32_t)lws_genhmac_size(pss->hmac_type)) &&
+			    matched < 0)
+				matched = m;
+		}
+
+		if (matched < 0) {
 			lwsl_err("%s: hmac mismatch\n", __func__);
 
 			return -1;
 		}
-		lwsl_notice("%s: hmac OK\n", __func__);
+
+		pss->sn.e.untrusted = pss->vhd->nkeys[matched].untrusted;
+		lwsl_notice("%s: hmac OK, %strusted\n", __func__,
+			    pss->sn.e.untrusted ? "un" : "");
 
 		/*
 		 * Remember the (repo, ref) -> hash we were just told about,
@@ -1157,7 +1200,8 @@ sai_notification_file_upload_cb(void *data, const char *name,
 		 */
 		if (sais_push_record(pss->vhd, pss->sn.e.repo_name,
 				     pss->sn.e.ref, pss->sn.e.hash,
-				     pss->sn.saifile, pss->sn.saifile_out_pos))
+				     pss->sn.saifile, pss->sn.saifile_out_pos,
+				     pss->sn.e.untrusted))
 			lwsl_warn("%s: unable to record push\n", __func__);
 
 		/*
@@ -1186,19 +1230,26 @@ sai_notification_file_upload_cb(void *data, const char *name,
 		 * builds of a hash that may well be pushed for real later.
 		 * So are pruned events, their tasks and logs are gone, so
 		 * building the tree again is how to see them.
+		 *
+		 * A trusted push isn't a repeat of an untrusted event of the
+		 * same hash: that one's tasks only build in VMs, and what it
+		 * built came from wherever its notification said.  An
+		 * untrusted push is a repeat of either.
 		 */
 
 		{
 			uint64_t rid = 0;
-			char qu[256], esc_hash[96];
+			char qu[320], esc_hash[96];
 
 			lws_sql_purify(esc_hash, pss->sn.e.hash, sizeof(esc_hash));
 
 			lws_snprintf(qu, sizeof(qu), "select rowid from events "
 						     "where hash='%s' and "
 						     "ifnull(adhoc,0)=0 and "
-						     "ifnull(pruned,0)=0",
-						     esc_hash);
+						     "ifnull(pruned,0)=0 and "
+						     "ifnull(untrusted,0)<=%d",
+						     esc_hash,
+						     pss->sn.e.untrusted ? 1 : 0);
 
 			if (sqlite3_exec(pss->vhd->server.pdb, qu,
 					 sai_sql3_get_uint64_cb,
@@ -1340,6 +1391,7 @@ saifile_bail:
 	case LWS_UFS_CLOSE:
 		// lwsl_info("%s: LWS_UFS_CLOSE\n", __func__);
 		lejp_destruct(&pss->ctx);
+		sais_notification_hmacs_destroy(pss);
 		break;
 	}
 

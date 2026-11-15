@@ -705,6 +705,17 @@ typedef struct sai_event {
 	 * left of it, its tasks, logs and artifacts are gone
 	 */
 	int				pruned;
+	/*
+	 * Nonzero when the event's content came from someone we don't trust:
+	 * its notification was signed with one of sai-server's
+	 * "notification-keys-untrusted", or an ad-hoc event was made from such
+	 * a push or event.  Set when the event is made and never changed.  Its
+	 * tasks only go to builders in sai-virt VMs, each VM held to the one
+	 * event, never to a builder that outlives the event; and it doesn't
+	 * speak for the state of its branch.  See "Trusted and untrusted
+	 * notifications" in README.md.
+	 */
+	int				untrusted;
 
 	lws_dll2_owner_t		watcher_owner; /* sai_watcher_t */
 } sai_event_t;
@@ -732,6 +743,8 @@ typedef struct sai_feed_item {
 	uint64_t			received;
 	int				state;
 	int				adhoc;
+	/* sai_event_t .untrusted: sai-push never promotes it */
+	int				untrusted;
 	unsigned int			tasks_total;
 	unsigned int			tasks_ok;
 	unsigned int			tasks_bad;
@@ -1503,7 +1516,7 @@ extern const lws_struct_map_t
 	lsm_schema_sq3_map_artifact[1],
 	lsm_schema_map_ta[1],
 	lsm_schema_map_plat_simple[1],
-	lsm_event[16],
+	lsm_event[17],
 	lsm_task[40],
 	lsm_log[9],
 	lsm_artifact[9],
@@ -1519,7 +1532,7 @@ extern const lws_struct_map_t
 	lsm_schema_json_map_can[1],
 	lsm_schema_json_map_task[1],
 	lsm_schema_json_map_event[1],
-	lsm_feed_item[17],
+	lsm_feed_item[18],
 	lsm_feed[2],
 	lsm_schema_json_map_feed[1],
 	lsm_resource[4],

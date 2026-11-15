@@ -70,6 +70,59 @@ static const struct {
 	{ "sai sha512=", LWS_GENHMAC_TYPE_SHA512 },
 };
 
+/*
+ * Add the keys in a notification key pvo to vhd->nkeys: one key, or several
+ * separated by commas, with any spaces around them ignored.  A key may not be
+ * given twice, in particular not as both trusted and untrusted, since which a
+ * notification signed with it is would then depend on the order we try them.
+ */
+
+static int
+sais_notification_keys_add(struct vhd *vhd, const char *pvo, char untrusted)
+{
+	const char *p = pvo, *end = pvo + strlen(pvo), *c, *k, *ke;
+	int n;
+
+	while (p < end) {
+		c = memchr(p, ',', lws_ptr_diff_size_t(end, p));
+		if (!c)
+			c = end;
+
+		k = p;
+		ke = c;
+		while (k < ke && (*k == ' ' || *k == '\t'))
+			k++;
+		while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t'))
+			ke--;
+
+		p = c + 1;
+
+		if (k == ke)
+			continue;
+
+		for (n = 0; n < vhd->nkeys_count; n++)
+			if (vhd->nkeys[n].len == lws_ptr_diff_size_t(ke, k) &&
+			    !memcmp(vhd->nkeys[n].key, k, vhd->nkeys[n].len)) {
+				lwsl_err("%s: a notification key is given "
+					 "more than once\n", __func__);
+				return 1;
+			}
+
+		if (vhd->nkeys_count == SAIS_NOTIFICATION_KEYS_MAX) {
+			lwsl_err("%s: more than %d notification keys\n",
+				 __func__, SAIS_NOTIFICATION_KEYS_MAX);
+			return 1;
+		}
+
+		vhd->nkeys[vhd->nkeys_count].key	= k;
+		vhd->nkeys[vhd->nkeys_count].len	= lws_ptr_diff_size_t(ke, k);
+		vhd->nkeys[vhd->nkeys_count].untrusted	= untrusted;
+		vhd->nkeys_count++;
+	}
+
+	return 0;
+}
+
 /* paths of the link auth message's members we care about */
 static const char * const link_auth_paths[] = { "secret" };
 
@@ -229,11 +282,25 @@ s_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 			return -1;
 		}
 
-		if (lws_pvo_get_str(in, "notification-key",
-				    &vhd->notification_key)) {
+		/*
+		 * The keys notifications may be signed with: what's pushed
+		 * with "notification-key" is trusted, what's pushed with any of
+		 * "notification-keys-untrusted" isn't.  See "Trusted and
+		 * untrusted notifications" in README.md.
+		 */
+		if (lws_pvo_get_str(in, "notification-key", &num)) {
 			lwsl_warn("%s: notification_key pvo required\n", __func__);
 			return -1;
 		}
+		if (sais_notification_keys_add(vhd, num, 0))
+			return -1;
+		if (!vhd->nkeys_count) {
+			lwsl_err("%s: notification-key is empty\n", __func__);
+			return -1;
+		}
+		if (!lws_pvo_get_str(in, "notification-keys-untrusted", &num) &&
+		    sais_notification_keys_add(vhd, num, 1))
+			return -1;
 
 		/*
 		 * The fleet-wide secret builders and sai-power daemons must
@@ -410,6 +477,17 @@ s_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 				     NULL, NULL, &err);
 			if (err)
 				sqlite3_free(err);
+
+			/*
+			 * Events from before there were untrusted keys all
+			 * came with the one, trusted, key
+			 */
+			err = NULL;
+			sqlite3_exec(vhd->server.pdb,
+				     "ALTER TABLE events ADD COLUMN untrusted integer default 0;",
+				     NULL, NULL, &err);
+			if (err)
+				sqlite3_free(err);
 		}
 
 		sai_sqlite3_statement(vhd->server.pdb, "CREATE UNIQUE INDEX IF NOT EXISTS idx_event_uuid ON events(uuid);", "create event index");
@@ -439,6 +517,14 @@ s_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 
 			sqlite3_exec(vhd->server.pdb,
 				     "ALTER TABLE pushes ADD COLUMN saifile blob;",
+				     NULL, NULL, &err);
+			if (err)
+				sqlite3_free(err);
+
+			/* if the push came with an untrusted key */
+			err = NULL;
+			sqlite3_exec(vhd->server.pdb,
+				     "ALTER TABLE pushes ADD COLUMN untrusted integer default 0;",
 				     NULL, NULL, &err);
 			if (err)
 				sqlite3_free(err);
@@ -744,6 +830,16 @@ s_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 			return -1;
 
 		return 0;
+
+	case LWS_CALLBACK_CLOSED_HTTP:
+		/* a notification that went away before it was all here */
+		if (pss && pss->spa) {
+			lws_spa_destroy(pss->spa);
+			pss->spa = NULL;
+		}
+		if (pss)
+			sais_notification_hmacs_destroy(pss);
+		break;
 
 	/*
 	 * ws connections from builders

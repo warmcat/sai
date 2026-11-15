@@ -1101,6 +1101,22 @@ table.comp.adhoc {
 	border: 1px dashed #7c3aed;
 }
 
+/*
+ * Untrusted events: built only in VMs, see README.md "Trusted and untrusted
+ * notifications"
+ */
+.untrusted-tag {
+	display: inline-block;
+	font-size: 7pt;
+	font-weight: normal;
+	color: #b45309;
+	border: 1px solid #b45309;
+	border-radius: 3px;
+	padding: 0 4px;
+	margin-left: 4px;
+	vertical-align: middle;
+}
+
 .adhoc-tag {
 	display: inline-block;
 	font-size: 7pt;

@@ -235,18 +235,22 @@ sais_eventchange(struct lws_ss_handle *hsrv, const char *event_uuid, int state)
  *
  * The saifile is whatever the pusher put in their tree: it's only stored
  * here, it's parsed like any other before anything is made from it.
+ *
+ * untrusted says the push came with an untrusted key: whatever is made from
+ * it is untrusted too, see sais_push_lookup().
  */
 int
 sais_push_record(struct vhd *vhd, const char *repo_name, const char *ref,
-		 const char *hash, const char *saifile, size_t saifile_len)
+		 const char *hash, const char *saifile, size_t saifile_len,
+		 int untrusted)
 {
 	sqlite3_stmt *stmt = NULL;
 	int rc;
 
 	if (sqlite3_prepare_v2(vhd->server.pdb,
 			"INSERT OR REPLACE INTO pushes "
-			"(repo_name, ref, hash, created, saifile) "
-			"VALUES (?, ?, ?, ?, ?)",
+			"(repo_name, ref, hash, created, saifile, untrusted) "
+			"VALUES (?, ?, ?, ?, ?, ?)",
 			-1, &stmt, NULL) != SQLITE_OK) {
 		lwsl_err("%s: prepare failed: %s\n", __func__,
 			 sqlite3_errmsg(vhd->server.pdb));
@@ -262,6 +266,7 @@ sais_push_record(struct vhd *vhd, const char *repo_name, const char *ref,
 				  SQLITE_STATIC);
 	else
 		sqlite3_bind_null(stmt, 5);
+	sqlite3_bind_int(stmt, 6, untrusted ? 1 : 0);
 
 	rc = sqlite3_step(stmt);
 	sqlite3_finalize(stmt);
@@ -279,14 +284,20 @@ sais_push_record(struct vhd *vhd, const char *repo_name, const char *ref,
  * Resolve (repo, ref) to the hash we should build for it: the most recent
  * push we were notified about, or failing that (eg, an event predating the
  * pushes table) the newest non-deleted event on that ref.
+ *
+ * *untrusted is set if that push or event was untrusted: anybody with an
+ * untrusted key can push any hash to any ref, as far as we know, so what's
+ * built from it has to be untrusted too.
  */
 int
 sais_push_lookup(struct vhd *vhd, const char *repo_name, const char *ref,
-		 char *hash, size_t hash_len)
+		 char *hash, size_t hash_len, int *untrusted)
 {
 	static const char * const q[] = {
-		"SELECT hash FROM pushes WHERE repo_name = ? AND ref = ?",
-		"SELECT hash FROM events WHERE repo_name = ? AND ref = ? "
+		"SELECT hash, ifnull(untrusted,0) FROM pushes "
+		"WHERE repo_name = ? AND ref = ?",
+		"SELECT hash, ifnull(untrusted,0) FROM events "
+		"WHERE repo_name = ? AND ref = ? "
 		"AND state != 7 ORDER BY created DESC LIMIT 1"
 	};
 	sqlite3_stmt *stmt = NULL;
@@ -308,6 +319,7 @@ sais_push_lookup(struct vhd *vhd, const char *repo_name, const char *ref,
 
 			if (h && sai_is_git_hash(h)) {
 				lws_strncpy(hash, h, hash_len);
+				*untrusted = !!sqlite3_column_int(stmt, 1);
 				ret = 0;
 			}
 		}
@@ -316,6 +328,37 @@ sais_push_lookup(struct vhd *vhd, const char *repo_name, const char *ref,
 	}
 
 	return ret;
+}
+
+/*
+ * Is the event untrusted?  If we can't tell, it is.  uuid may be the event's,
+ * or one of its tasks', which begin with the event's.
+ */
+int
+sais_event_untrusted(struct vhd *vhd, const char *uuid)
+{
+	char event_uuid[SAI_EVENTID_LEN + 1];
+	sqlite3_stmt *stmt = NULL;
+	int r = 1;
+
+	lws_strnncpy(event_uuid, uuid, SAI_EVENTID_LEN, sizeof(event_uuid));
+
+	if (sqlite3_prepare_v2(vhd->server.pdb, "SELECT ifnull(untrusted,0) "
+			       "FROM events WHERE uuid = ?", -1, &stmt,
+			       NULL) != SQLITE_OK) {
+		lwsl_err("%s: prepare failed: %s\n", __func__,
+			 sqlite3_errmsg(vhd->server.pdb));
+		return 1;
+	}
+
+	sqlite3_bind_text(stmt, 1, event_uuid, -1, SQLITE_STATIC);
+
+	if (sqlite3_step(stmt) == SQLITE_ROW)
+		r = !!sqlite3_column_int(stmt, 0);
+
+	sqlite3_finalize(stmt);
+
+	return r;
 }
 
 /*
@@ -330,6 +373,9 @@ sais_push_lookup(struct vhd *vhd, const char *repo_name, const char *ref,
  *
  * Everything else about the new task (uuids, nonces, state) is freshly
  * minted; it is not a "run" of the seed and does not touch the seed's event.
+ *
+ * It's untrusted if the seed's event was, since its repo urls come from that,
+ * or if the push it builds was.
  */
 sai_db_result_t
 sais_event_clone_task(struct vhd *vhd, const sai_browse_rx_taskclone_t *tc)
@@ -342,7 +388,7 @@ sais_event_clone_task(struct vhd *vhd, const sai_browse_rx_taskclone_t *tc)
 	sai_task_t *seed_t, *t = NULL;
 	sqlite3 *pdb = NULL;
 	char *err = NULL;
-	int n;
+	int n, pu = 1;
 
 	if (sais_validate_id(tc->seed_uuid, SAI_TASKID_LEN)) {
 		lwsl_notice("%s: bad seed uuid\n", __func__);
@@ -414,11 +460,12 @@ sais_event_clone_task(struct vhd *vhd, const sai_browse_rx_taskclone_t *tc)
 	ev.adhoc = SAI_ADHOC_CLONE;
 
 	if (sais_push_lookup(vhd, ev.repo_name, ev.ref, ev.hash,
-			     sizeof(ev.hash))) {
+			     sizeof(ev.hash), &pu)) {
 		lwsl_notice("%s: no known push of %s for %s\n", __func__,
 			    ev.ref, ev.repo_name);
 		goto bail;
 	}
+	ev.untrusted = seed_e->untrusted || pu;
 
 	sai_uuid16_create(vhd->context, ev.uuid);
 	ev.created = (unsigned long long)lws_now_secs();
@@ -577,17 +624,21 @@ sais_casual_find_task(sqlite3 *pdb, const char *taskname, const char *platform,
  * The browser only names the seed task, the scratch ref, and the hash it was
  * told the ref has; the repo, the tree and what's built come from our own
  * records.  res says how it went, for the user.
+ *
+ * The casual event is untrusted if the seed's event was, since its repo urls
+ * come from that, or if the scratch push was, since the .sai.json saying what
+ * to build came with it.  A push's casual event is only one of the same trust.
  */
 sai_db_result_t
 sais_event_casual_task(struct vhd *vhd, const sai_casualtask_t *ct,
 		       sai_casualresult_t *res)
 {
-	char seed_event_uuid[33], esc[96], esc1[192], esc2[192], filt[512],
+	char seed_event_uuid[33], esc[96], esc1[192], esc2[192], filt[640],
 	     taskname[96], platform[96], *saifile = NULL;
 	struct lwsac *ac_ev = NULL, *ac_task = NULL;
 	lws_dll2_owner_t o_ev, o_task, owner;
 	unsigned int base = 0, bad = 0;
-	int n, has_event = 0, oes = 0;
+	int n, has_event = 0, oes = 0, untrusted;
 	sai_db_result_t r = SAI_DB_RESULT_ERROR;
 	sqlite3_stmt *sm = NULL;
 	size_t saifile_len = 0;
@@ -651,8 +702,9 @@ sais_event_casual_task(struct vhd *vhd, const sai_casualtask_t *ct,
 	 * with a .sai.json
 	 */
 
-	if (sqlite3_prepare_v2(vhd->server.pdb, "SELECT hash, saifile FROM "
-			       "pushes WHERE repo_name = ? AND ref = ?", -1,
+	if (sqlite3_prepare_v2(vhd->server.pdb, "SELECT hash, saifile, "
+			       "ifnull(untrusted,0) FROM pushes WHERE "
+			       "repo_name = ? AND ref = ?", -1,
 			       &sm, NULL) != SQLITE_OK) {
 		lwsl_err("%s: %s\n", __func__, sqlite3_errmsg(vhd->server.pdb));
 		goto bail;
@@ -685,6 +737,7 @@ sais_event_casual_task(struct vhd *vhd, const sai_casualtask_t *ct,
 	if (!saifile)
 		goto bail;
 	memcpy(saifile, sqlite3_column_blob(sm, 1), saifile_len);
+	untrusted = e->untrusted || sqlite3_column_int(sm, 2);
 	sqlite3_finalize(sm);
 	sm = NULL;
 
@@ -695,8 +748,8 @@ sais_event_casual_task(struct vhd *vhd, const sai_casualtask_t *ct,
 	lws_sql_purify(esc2, ct->hash, sizeof(esc2));
 	lws_snprintf(filt, sizeof(filt), " and repo_name='%s' and ref='%s' "
 		     "and hash='%s' and adhoc=%d and state != %d and "
-		     "ifnull(pruned,0)=0", esc, esc1, esc2, SAI_ADHOC_CASUAL,
-		     SAIES_DELETED);
+		     "ifnull(pruned,0)=0 and ifnull(untrusted,0)=%d", esc, esc1,
+		     esc2, SAI_ADHOC_CASUAL, SAIES_DELETED, untrusted ? 1 : 0);
 	n = lws_struct_sq3_deserialize(vhd->server.pdb, filt, "created desc",
 				       lsm_schema_sq3_map_event, &owner,
 				       &ac_ev, 0, 1);
@@ -770,6 +823,7 @@ sais_event_casual_task(struct vhd *vhd, const sai_casualtask_t *ct,
 		lws_strncpy(ev.hash, ct->hash, sizeof(ev.hash));
 		ev.sec = e->sec;
 		ev.adhoc = SAI_ADHOC_CASUAL;
+		ev.untrusted = untrusted;
 		sai_uuid16_create(vhd->context, ev.uuid);
 		ev.created = (unsigned long long)lws_now_secs();
 		ev.state = SAIES_WAITING;
@@ -918,9 +972,11 @@ bail:
  * left alone, they have what was built in them.
  *
  * If the tree was pushed to the branch before and its event is still there,
- * that's the push's event again, it's only made the newest on the branch.
+ * that's the push's event again, it's only made the newest on the branch, so
+ * long as it was pushed with the same trust as this time.
  *
- * e is the push's notification; we only take its repo, ref, hash and sec.
+ * e is the push's notification; we only take its repo, ref, hash, sec and
+ * untrusted.
  */
 int
 sais_event_scratch_push(struct vhd *vhd, const sai_event_t *e)
@@ -951,7 +1007,8 @@ sais_event_scratch_push(struct vhd *vhd, const sai_event_t *e)
 		sai_event_t *pe = lws_container_of(p, sai_event_t, list);
 		unsigned int tasks = 1;
 
-		if (!strcmp(pe->hash, e->hash)) {
+		if (!strcmp(pe->hash, e->hash) &&
+		    !pe->untrusted == !e->untrusted) {
 			/* this tree was pushed here before, it has one */
 			lws_strncpy(again, pe->uuid, sizeof(again));
 			again_state = (int)pe->state;
@@ -1000,6 +1057,7 @@ sais_event_scratch_push(struct vhd *vhd, const sai_event_t *e)
 	lws_strncpy(ev.hash, e->hash, sizeof(ev.hash));
 	ev.sec = e->sec;
 	ev.adhoc = SAI_ADHOC_CASUAL;
+	ev.untrusted = e->untrusted;
 	sai_uuid16_create(vhd->context, ev.uuid);
 	ev.created = (unsigned long long)lws_now_secs();
 	/*

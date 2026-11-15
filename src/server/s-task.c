@@ -455,6 +455,10 @@ bail:
  *
  * only, if not NULL or empty, is the one event the builder may be given
  * tasks from, because it's in a VM that's for that event, see s-vm.c.
+ *
+ * A builder that isn't in a VM sai-virt told us of is never given an
+ * untrusted event's tasks: it outlives the event, and whatever the event
+ * leaves behind on it, the next event it builds would get.
  */
 static const sai_task_t *
 sais_task_pending(struct vhd *vhd, struct pss *pss, sai_plat_t *cb,
@@ -481,9 +485,14 @@ sais_task_pending(struct vhd *vhd, struct pss *pss, sai_plat_t *cb,
          *	SAIES_BEING_BUILT_HAS_FAILURES          = 6,
          *	SAIES_DELETED                           = 7,
 	 */
-	lws_snprintf(pf, sizeof(pf)," and (state != 3 and state != 4 and state != 5 and state != 7) and (created < %llu)",
+	lws_snprintf(pf, sizeof(pf)," and (state != 3 and state != 4 and state != 5 and state != 7) and (created < %llu)%s",
 			(unsigned long long)(lws_now_secs() -
-					     SAIS_NOTIFICATION_GRACE_SECS));
+					     SAIS_NOTIFICATION_GRACE_SECS),
+			/*
+			 * not in the query's limit either, or a run of them
+			 * could hide the trusted events from it
+			 */
+			cb->vm_token[0] ? "" : " and ifnull(untrusted,0)=0");
 
 	n = lws_struct_sq3_deserialize(vhd->server.pdb, pf, "created desc ",
 				       lsm_schema_sq3_map_event, &o, &ac, 0,
@@ -627,7 +636,7 @@ sais_pending_plat_add_event(struct vhd *vhd, sais_plat_t *pl, const char *event,
 
 static int
 sais_find_or_add_pending_plat(struct vhd *vhd, const char *name, int count,
-			      int unmet, const char *event)
+			      int unmet, const char *event, int untrusted)
 {
 	sais_plat_t *sp;
 
@@ -636,6 +645,8 @@ sais_find_or_add_pending_plat(struct vhd *vhd, const char *name, int count,
 
 		if (!strcmp(pl->plat, name)) {
 			pl->pending_count += count;
+			if (!untrusted)
+				pl->trusted_count += count;
 			pl->unmet_count += unmet;
 			sais_pending_plat_add_event(vhd, pl, event, unmet);
 			return 1;
@@ -650,6 +661,7 @@ sais_find_or_add_pending_plat(struct vhd *vhd, const char *name, int count,
 	sp->plat = (const char *)&sp[1]; /* start of overcommit */
 	memcpy(&sp[1], name, strlen(name) + 1);
 	sp->pending_count = count;
+	sp->trusted_count = untrusted ? 0 : count;
 	sp->unmet_count = unmet;
 
 	lws_dll2_add_tail(&sp->list, &vhd->pending_plats);
@@ -661,7 +673,7 @@ sais_find_or_add_pending_plat(struct vhd *vhd, const char *name, int count,
 void
 sais_add_pending_plat(struct vhd *vhd, const char *name, int count, int unmet)
 {
-	sais_find_or_add_pending_plat(vhd, name, count, unmet, NULL);
+	sais_find_or_add_pending_plat(vhd, name, count, unmet, NULL, 0);
 }
 
 /*
@@ -793,7 +805,7 @@ sais_platforms_with_tasks_pending_cb(lws_sorted_usec_list_t *sul)
 						(const char *)sqlite3_column_text(sm, 0),
 						sqlite3_column_int(sm, 1),
 						sqlite3_column_int(sm, 2),
-						e->uuid);
+						e->uuid, e->untrusted);
 			} while (n == SQLITE_ROW);
 
 			sqlite3_reset(sm);
@@ -858,9 +870,9 @@ sais_platforms_with_tasks_pending_cb(lws_sorted_usec_list_t *sul)
 		sai_shell_session_t *sh = lws_container_of(p_sh, sai_shell_session_t, list);
 		const char *plat = strchr(sh->builder_name, '.');
 		if (plat)
-			sais_find_or_add_pending_plat(vhd, plat + 1, 1, 1, NULL);
+			sais_find_or_add_pending_plat(vhd, plat + 1, 1, 1, NULL, 0);
 		else
-			sais_find_or_add_pending_plat(vhd, sh->builder_name, 1, 1, NULL);
+			sais_find_or_add_pending_plat(vhd, sh->builder_name, 1, 1, NULL, 0);
 	} lws_end_foreach_dll(p_sh);
 
 	sais_notify_all_sai_power(vhd);
@@ -981,6 +993,18 @@ sais_allocate_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 		lwsl_wsi_err(pss->wsi, "not offering %s task %s: its VM is "
 			     "for event %s", sp->name, task_template->uuid,
 			     vm->event);
+		return 1;
+	}
+
+	/*
+	 * ... and whatever chose it, an untrusted event's task only goes to
+	 * a VM that will be for its event alone.  The choosing already left
+	 * them out, this is what makes sure of it.
+	 */
+	if (!vm && sais_event_untrusted(vhd, task_template->uuid)) {
+		lwsl_wsi_err(pss->wsi, "not offering %s task %s: its event is "
+			     "untrusted and the builder isn't in a VM",
+			     sp->name, task_template->uuid);
 		return 1;
 	}
 

@@ -139,6 +139,64 @@ $ dd if=/dev/random bs=32 count=1 | sha256sum | cut -d' ' -f1
 ```
 	"link-key":		"<link-key>",
 ```
+
+## Trusted and untrusted notifications ("notification-keys-untrusted")
+
+A push is told to sai-server by the push hook (`hooks/sai.sh`) in a
+notification signed with a key sai-server knows.  Whoever can push to a repo
+and have the hook sign it decides everything that's built: the tree, its
+`.sai.json`, and, since the notification itself says which repo, branch,
+fetch url and hash it's about, which of those it claims to be.  There's no
+point trusting some parts of a push and not others, so trust is per event, and
+comes only from which key signed its notification:
+
+ - `"notification-key"`: what's pushed with it is trusted.  This is the key
+   sai-server always had, and every event from before there were untrusted
+   keys was signed with it.
+
+ - `"notification-keys-untrusted"`: what's pushed with any of these is
+   untrusted, eg, give one to a contributor's own git host, or to a relay for
+   pull requests.
+
+Each is one key, or several separated by commas (so a key can be rotated by
+listing the old and the new one for a while).  There can be 8 in all, and no
+key may be in both.
+
+```
+			"notification-key":	"<key>",
+			"notification-keys-untrusted": "<key>, <key>",
+```
+
+What a notification is signed with doesn't change how it's made: whoever
+pushes with an untrusted key runs the same hook, with their key in the file
+the hook signs with.
+
+An untrusted event's tasks only go to builders in sai-virt VMs, see
+"One event to a VM" in [README-sai-virt.md](READMEs/README-sai-virt.md): each
+VM builds only the one event's tasks, as many of them at once as its builder's
+`instances` says, since they all came from the same push, and is destroyed
+when it's done.  An untrusted event never shares a VM with another event, even
+another untrusted one, and never gets a builder that outlives it, ie, one that
+isn't in a sai-virt VM.  So a platform that only has builders outside VMs
+never builds untrusted events: their tasks there wait, and sai-web says they're
+waiting for a VM.  Trusted events can go to any builder, in a VM or not.
+
+Since an untrusted notification can name any repo and branch, an untrusted
+event doesn't speak for the state of its branch either: like an ad-hoc event,
+it's not what the project's status badge shows, its problems aren't in the
+project's history of problems, it doesn't host idle tasks, and sai-push never
+promotes it.
+
+The trust follows the push into anything made from it.  An ad-hoc build of a
+branch whose last push was untrusted, or seeded from a task of an untrusted
+event, is untrusted, and so is a casual task on a scratch branch whose push
+was untrusted.  A trusted push of a hash that only has an untrusted event is
+built again as a trusted event; an untrusted push of a hash that has an event
+already isn't.
+
+Untrusted events are tagged "untrusted" in the web UI, and carry
+`sai:untrusted` in the RSS feed.
+
 ## sai-web <-> sai-server control link ("sockpath")
 
 sai-web is the only thing that talks to sai-server on behalf of browsers,
@@ -354,6 +412,7 @@ elements in the `https://warmcat.com/sai/ns/rss` namespace:
 |`sai:fetchurl`|the repository fetch url the notification gave|
 |`sai:weburl`|the repository web url the notification gave, if any|
 |`sai:adhoc`|1 for an ad-hoc event an admin seeded from a task, else 0|
+|`sai:untrusted`|1 for an event from an untrusted notification, else 0, see "Trusted and untrusted notifications"|
 |`sai:state`|event state: `waiting`, `building`, `failing` (still building, but some tasks already failed), `succeeded`, `failed`, `cancelled`, `not-ready` or `paused`; the `code` attribute has the raw state number|
 |`sai:tasks`|task counts as attributes: `total`, `ok`, `bad`, `building` and `wait`|
 

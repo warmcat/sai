@@ -1843,7 +1843,8 @@ function render_sb_events()
 			     agify(now_ut, e.created) + "</span></span>";
 			s += "<span class=\"sb-event-tag\">" +
 			     sai_weburl_link(e, "/log?id=" + encodeURIComponent(e.hash),
-					     sai_event_hash_display(e.hash)) + "</span>";
+					     sai_event_hash_display(e.hash)) +
+			     sai_untrusted_tag(e) + "</span>";
 			s += "<span class=\"sb-event-status\" id=\"sbsum-" + san(e.uuid) + "\"></span>";
 			/* progress bar slot (inline, takes remaining width), filled by sai_sb_render_event_summary() */
 			s += "<span class=\"sb-event-bar\" id=\"sbbar-" + san(e.uuid) + "\"></span>";
@@ -4038,7 +4039,8 @@ var sai_tasks_pane_sig = null;
 function sai_tasks_pane_signature(o)
 {
 	var e = o.e;
-	var parts = [ e.uuid, e.state, e.adhoc ? 1 : 0, e.repo_name, e.ref,
+	var parts = [ e.uuid, e.state, e.adhoc ? 1 : 0, e.untrusted ? 1 : 0,
+		      e.repo_name, e.ref,
 		      e.hash, e.weburl || "", auth_state, gitohashi_integ ? 1 : 0 ];
 
 	if (o.t)
@@ -4052,6 +4054,21 @@ function sai_tasks_pane_signature(o)
 		}
 
 	return parts.join("\x01");
+}
+
+/*
+ * An untrusted event came with a key that's not trusted: it builds only in
+ * VMs, one event to a VM, and doesn't speak for its branch
+ */
+function sai_untrusted_tag(e)
+{
+	if (!e.untrusted)
+		return "";
+
+	return " <span class=\"untrusted-tag\" title=\"Its notification came " +
+	       "with an untrusted key: it only builds in VMs that build " +
+	       "nothing else, and doesn't count as the state of its " +
+	       "branch\">untrusted</span>";
 }
 
 function render_selected_event_tasks(o) {
@@ -4122,6 +4139,7 @@ function render_selected_event_tasks(o) {
 	     sai_weburl_link(e, "/log?id=" + encodeURIComponent(e.hash),
 			     sai_event_hash_display(e.hash)) +
 	     (e.adhoc ? " <span class=\"adhoc-tag\">ad-hoc</span>" : "") +
+	     sai_untrusted_tag(e) +
 	     "</span>";
 	/* when the planner expects it to finish, filled from the plan */
 	s += "<span class=\"ev-eta\" id=\"eveta-" + san(e.uuid) + "\"></span>";

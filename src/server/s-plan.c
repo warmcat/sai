@@ -128,6 +128,7 @@ typedef struct sais_plan_pplat {
 	sai_plat_t		*builder;	/* one online, for estimates */
 	uint64_t		known_us;	/* tasks here with history: total */
 	int			known_n;	/*   ... and how many */
+	int			vm_online;	/* of pub.online, in sai-virt VMs */
 } sais_plan_pplat_t;
 
 typedef struct sais_plan_ptask {
@@ -672,6 +673,8 @@ sais_plan_recompute(struct vhd *vhd)
 			goto bail;
 
 		pl->pub.online++;
+		if (sp->vm_token[0])
+			pl->vm_online++;
 		pl->pub.concurrency += (int)sais_plan_builder_capacity(sp);
 		if (!pl->builder)
 			pl->builder = sp;
@@ -992,7 +995,9 @@ sais_plan_recompute(struct vhd *vhd)
 			sais_plan_ptask_t *pt = lws_container_of(q,
 						sais_plan_ptask_t, ev_list);
 
-			if (!pt->pl->pub.online) {
+			/* an untrusted event's tasks only build in VMs */
+			if (!pt->pl->pub.online ||
+			    (pev->e->untrusted && !pt->pl->vm_online)) {
 				if (!pev->no_builder[0])
 					lws_strncpy(pev->no_builder,
 						    pt->pl->pub.platform,
@@ -1011,6 +1016,8 @@ sais_plan_recompute(struct vhd *vhd)
 			lws_strncpy(pev->pub.bottleneck, pev->no_builder,
 				    sizeof(pev->pub.bottleneck));
 			lws_snprintf(pev->pub.why, sizeof(pev->pub.why),
+				     pev->e->untrusted ?
+					"untrusted: waiting for a VM for %s" :
 				     "no builder online for %s",
 				     pev->no_builder);
 			continue;
@@ -1292,6 +1299,8 @@ sais_plan_next_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 			    /* the builder's VM is for one event, see s-vm.c */
 			    (only && only[0] &&
 			     strncmp(pt->pub.uuid, only, 32)) ||
+			    /* untrusted events only build in VMs */
+			    (pt->ev->e->untrusted && !sp->vm_token[0]) ||
 			    sais_is_task_inflight(vhd, NULL, pt->pub.uuid, NULL))
 				continue;
 

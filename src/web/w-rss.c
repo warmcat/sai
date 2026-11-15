@@ -267,7 +267,8 @@ saiw_feed_query(struct vhd *vhd, struct pss *pss, sai_feed_t *f,
 	 */
 	lws_snprintf(q, sizeof(q),
 		"SELECT uuid, repo_name, ref, hash, created, state, "
-			"ifnull(adhoc,0), repo_fetchurl, weburl FROM events "
+			"ifnull(adhoc,0), repo_fetchurl, weburl, "
+			"ifnull(untrusted,0) FROM events "
 		"WHERE state != ?3%s AND "
 		      "(?1 IS NULL OR repo_name = ?1) AND "
 		      "(?2 IS NULL OR ref = ?2 OR ref = 'refs/heads/' || ?2) AND "
@@ -317,6 +318,7 @@ saiw_feed_query(struct vhd *vhd, struct pss *pss, sai_feed_t *f,
 			    sizeof(it->fetchurl));
 		lws_strncpy(it->weburl, saiw_rss_col(sm, 8),
 			    sizeof(it->weburl));
+		it->untrusted = !!sqlite3_column_int(sm, 9);
 		lws_strncpy(it->state_name, saiw_rss_state_name(it->state),
 			    sizeof(it->state_name));
 
@@ -402,7 +404,7 @@ saiw_rss_item(struct pss *pss, const sai_feed_item_t *it)
 
 	n = lws_snprintf(item, sizeof(item),
 		"<item>\n"
-		" <title>%s %s%s: %s%s%s</title>\n"
+		" <title>%s %s%s%s: %s%s%s</title>\n"
 		" <link>index.html?event=%s</link>\n"
 		" <guid isPermaLink=\"false\">%s-%s</guid>\n"
 		" <pubDate>%s</pubDate>\n"
@@ -417,6 +419,7 @@ saiw_rss_item(struct pss *pss, const sai_feed_item_t *it)
 		" <sai:fetchurl>%s</sai:fetchurl>\n"
 		" <sai:weburl>%s</sai:weburl>\n"
 		" <sai:adhoc>%d</sai:adhoc>\n"
+		" <sai:untrusted>%d</sai:untrusted>\n"
 		" <sai:state code=\"%d\">%s</sai:state>\n"
 		" <sai:tasks total=\"%u\" ok=\"%u\" bad=\"%u\" "
 			"building=\"%u\" wait=\"%u\"/>\n"
@@ -424,7 +427,7 @@ saiw_rss_item(struct pss *pss, const sai_feed_item_t *it)
 
 		/* title */
 		esc_repo, esc_branch, it->adhoc ? " (ad-hoc)" : "",
-		it->state_name, esc_sum[0] ? " - " : "", esc_sum,
+		it->untrusted ? " (untrusted)" : "", it->state_name, esc_sum[0] ? " - " : "", esc_sum,
 		/* link */
 		esc_uuid,
 		/* guid */
@@ -441,7 +444,8 @@ saiw_rss_item(struct pss *pss, const sai_feed_item_t *it)
 		esc_repo, esc_branch,
 		/* sai: metadata */
 		(unsigned long long)it->received, esc_repo, esc_branch,
-		esc_hash, esc_fetchurl, esc_weburl, it->adhoc, it->state,
+		esc_hash, esc_fetchurl, esc_weburl, it->adhoc, it->untrusted,
+		it->state,
 		it->state_name, it->tasks_total, it->tasks_ok, it->tasks_bad,
 		it->tasks_building, it->tasks_wait);
 

@@ -345,8 +345,12 @@ saip_feed_process(saip_watch_t *w, sai_feed_t *f)
 		 * sai-web scoped the feed to our fetchurl already, but it
 		 * costs nothing to be sure.  Ad-hoc events are admin scratch
 		 * builds, maybe with edited build scripts: never promoted.
+		 * Nor are untrusted events: an untrusted notification can name
+		 * any fetchurl, branch and hash it likes, eg, an old commit of
+		 * ours on a branch we promote from.
 		 */
-		if (strcmp(it->fetchurl, w->fetchurl) || it->adhoc)
+		if (strcmp(it->fetchurl, w->fetchurl) || it->adhoc ||
+		    it->untrusted)
 			continue;
 
 		if (strcmp(it->state_name, "succeeded"))

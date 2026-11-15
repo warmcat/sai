@@ -40,6 +40,25 @@
  */
 #define SAI_IDLE_LANES_MAX 16
 
+/*
+ * The most keys sai-server accepts notifications signed with, trusted and
+ * untrusted together.  A notification's signature is checked against each of
+ * them as it arrives, see s-notification.c.
+ */
+#define SAIS_NOTIFICATION_KEYS_MAX 8
+
+/*
+ * A key a notification may be signed with, and whether what the notifications
+ * it signs tell us to build is trusted, see "Trusted and untrusted
+ * notifications" in README.md.  key points into the pvo string, it isn't
+ * NUL-terminated there.
+ */
+typedef struct sais_notification_key {
+	const char		*key;
+	size_t			len;
+	char			untrusted;
+} sais_notification_key_t;
+
 struct sai_plat;
 
 /* lws_wsmsg_ array for different sources */
@@ -273,9 +292,15 @@ struct pss {
 	int			specificity;
 	unsigned long		expiry_unix_time;
 
-	/* notification hmac information */
+	/*
+	 * notification hmac information: an hmac of the notification with each
+	 * of vhd->nkeys[], since we only know which key signed it when we see
+	 * which one matches at the end.  Bit n of hmac_live is set while
+	 * hmac[n] has to be destroyed.
+	 */
 	char			notification_sig[128];
-	struct lws_genhmac_ctx	hmac;
+	struct lws_genhmac_ctx	hmac[SAIS_NOTIFICATION_KEYS_MAX];
+	uint8_t			hmac_live;
 	enum lws_genhmac_types	hmac_type;
 	char			our_form;
 
@@ -308,6 +333,12 @@ typedef struct sais_plat {
 	char		busy;
 	int		pending_count;
 	int		unmet_count;
+	/*
+	 * The part of pending_count builders outside sai-virt VMs may take:
+	 * not untrusted events' tasks.  sai-power only powers on builders for
+	 * a platform this has any of.
+	 */
+	int		trusted_count;
 	lws_dll2_owner_t busy_builders; /* sai_busy_builder_t, in ac_plats */
 	lws_dll2_owner_t events; /* sai_pending_event_t, in ac_plats */
 } sais_plat_t;
@@ -544,7 +575,9 @@ struct vhd {
 
 	lws_usec_t		last_check_abandoned_tasks;
 
-	const char		*notification_key;
+	/* "notification-key" and "notification-keys-untrusted" */
+	sais_notification_key_t	nkeys[SAIS_NOTIFICATION_KEYS_MAX];
+	int			nkeys_count;
 	const char		*link_key; /* fleet secret builders / sai-power auth with */
 	const char		*websrv_sockpath; /* control link uds we serve */
 	unsigned int		task_abandoned_timeout_mins;
@@ -886,11 +919,18 @@ sais_casualresult(struct lws_ss_handle *hsrv, const sai_casualresult_t *res);
 
 int
 sais_push_record(struct vhd *vhd, const char *repo_name, const char *ref,
-		 const char *hash, const char *saifile, size_t saifile_len);
+		 const char *hash, const char *saifile, size_t saifile_len,
+		 int untrusted);
 
 int
 sais_push_lookup(struct vhd *vhd, const char *repo_name, const char *ref,
-		 char *hash, size_t hash_len);
+		 char *hash, size_t hash_len, int *untrusted);
+
+int
+sais_event_untrusted(struct vhd *vhd, const char *uuid);
+
+void
+sais_notification_hmacs_destroy(struct pss *pss);
 
 int
 sais_task_build_step_count(const char *build);

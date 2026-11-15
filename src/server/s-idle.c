@@ -187,9 +187,13 @@ sais_idle_hosts_refresh(struct vhd *vhd)
 	vhd->idle_hosts_refreshed = lws_now_usecs();
 	vhd->idle_hosts_stale = 0;
 
+	/*
+	 * Untrusted events don't host idle tasks: idle tasks only go to
+	 * builders outside VMs, which an untrusted event's never may
+	 */
 	lws_snprintf(q, sizeof(q), "select uuid, repo_name, ref from events "
 		     "where idle > 0 and adhoc = 0 and state != %d and "
-		     "ifnull(pruned,0) = 0 "
+		     "ifnull(pruned,0) = 0 and ifnull(untrusted,0) = 0 "
 		     "order by created desc limit %d", SAIES_DELETED,
 		     SAIS_IDLE_HOST_EVENTS);
 	if (sqlite3_prepare_v2(vhd->server.pdb, q, -1, &sm, NULL) != SQLITE_OK) {
@@ -336,7 +340,8 @@ sais_idle_add_pending_plats(struct vhd *vhd)
 				      vhd->pending_plats.head) {
 			sais_plat_t *pl = lws_container_of(px, sais_plat_t, list);
 
-			if (!strcmp(pl->plat, b->platform) && pl->pending_count)
+			/* untrusted events' tasks aren't for it */
+			if (!strcmp(pl->plat, b->platform) && pl->trusted_count)
 				real = 1;
 
 		} lws_end_foreach_dll(px);

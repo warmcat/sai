@@ -83,6 +83,14 @@
                         #
 			"notification-key":	"51b3ee2f06ef2a893cfe901972bd13065d7dbae4cf087b396ee38e7bf78f79a6",
 
+			# Optional: keys whose pushes are untrusted, eg, for a
+			# contributor's own git host.  Their events only build
+			# in sai-virt VMs, one event to a VM.  One key, or
+			# several separated by commas; up to 8 keys in all.
+			# See "Trusted and untrusted notifications" in README.md
+			#
+			# "notification-keys-untrusted": "<key>, <key>",
+
 			# The fleet-wide secret that builders and sai-power
 			# daemons must present in the first ws message on
 			# their connection, before anything else from them is

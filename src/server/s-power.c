@@ -446,6 +446,14 @@ sais_power_tx(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t bl)
 		char q[256], query[256];
 		int r;
 
+		/*
+		 * Only untrusted events' tasks for it: the builders sai-power
+		 * powers can't take them, only sai-virt's VMs, which it spawns
+		 * from the counts below
+		 */
+		if (!pl->trusted_count)
+			continue;
+
 		ctx.start = (char *)start;
 		ctx.p = (char *)p;
 		ctx.end = (const char *)end;

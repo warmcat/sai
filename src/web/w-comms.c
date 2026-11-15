@@ -97,7 +97,7 @@ static const char * const well_known[] = {
 int
 sai_get_head_status(struct vhd *vhd, const char *projname)
 {
-	char esc[96], filt[192];
+	char esc[96], filt[256];
 	struct lwsac *ac = NULL;
 	lws_dll2_owner_t o;
 	sai_event_t *e;
@@ -110,11 +110,14 @@ sai_get_head_status(struct vhd *vhd, const char *projname)
 	/*
 	 * The newest event of the named project decides it.  Ad-hoc events
 	 * are scratch builds seeded by an admin; they don't say anything
-	 * about the state of the branch, so skip them, and deleted ones.
+	 * about the state of the branch, so skip them, and deleted ones.  Nor
+	 * do untrusted events: whoever has an untrusted key can name any repo
+	 * and branch.
 	 */
 	lws_sql_purify(esc, projname, sizeof(esc));
 	lws_snprintf(filt, sizeof(filt), " and repo_name='%s' and state != %d"
-		     " and ifnull(adhoc,0)=0", esc, SAIES_DELETED);
+		     " and ifnull(adhoc,0)=0 and ifnull(untrusted,0)=0", esc,
+		     SAIES_DELETED);
 
 	if (lws_struct_sq3_deserialize(vhd->pdb, filt,
 				       "created ", lsm_schema_sq3_map_event,
@@ -444,6 +447,13 @@ w_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 			err = NULL;
 			sqlite3_exec(vhd->pdb,
 				     "ALTER TABLE events ADD COLUMN pruned integer default 0;",
+				     NULL, NULL, &err);
+			if (err)
+				sqlite3_free(err);
+
+			err = NULL;
+			sqlite3_exec(vhd->pdb,
+				     "ALTER TABLE events ADD COLUMN untrusted integer default 0;",
 				     NULL, NULL, &err);
 			if (err)
 				sqlite3_free(err);
