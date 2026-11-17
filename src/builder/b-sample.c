@@ -26,6 +26,8 @@
  *
  * The machine's part is how its cpu time was spent, and on Linux how long
  * things were stalled for want of cpu, io and memory (/proc/pressure, "PSI").
+ * The cpu time is from /proc/stat on Linux, the kernel's kern.cp_time on the
+ * BSDs, host_statistics() on macOS and GetSystemTimes() on Windows.
  * It's the whole machine, so it includes what isn't sai's, which is the point:
  * it's what was left for the steps to use.
  *
@@ -47,6 +49,16 @@
 
 #if defined(__APPLE__)
 #include <mach/mach_host.h>
+#endif
+
+#if defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/resource.h>
+#include <sys/sysctl.h>
+#elif defined(__NetBSD__) || defined(__OpenBSD__)
+#include <sys/param.h>
+#include <sys/sched.h>
+#include <sys/sysctl.h>
 #endif
 
 #if defined(WIN32)
@@ -296,6 +308,39 @@ saib_sample_machine(saib_machine_ctr_t *c)
 				  (uint64_t)ci.cpu_ticks[CPU_STATE_NICE];
 		c->total	= c->busy +
 				  (uint64_t)ci.cpu_ticks[CPU_STATE_IDLE];
+		c->have		|= SAI_SAMPLE_HAVE_CPU;
+	}
+#elif defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+	{
+		/*
+		 * All the cores together, in ticks, by what they were doing.
+		 * FreeBSD and OpenBSD keep them as longs, NetBSD as 64-bit;
+		 * OpenBSD also has CP_SPIN, time spent spinning on a lock,
+		 * which is busy as much as CP_SYS is.
+		 */
+#if defined(__NetBSD__)
+		uint64_t t[CPUSTATES];
+#else
+		long t[CPUSTATES];
+#endif
+		size_t len = sizeof(t);
+#if defined(__OpenBSD__)
+		int mib[2] = { CTL_KERN, KERN_CPTIME };
+
+		if (sysctl(mib, 2, t, &len, NULL, 0) || len != sizeof(t))
+			return;
+#else
+		if (sysctlbyname("kern.cp_time", t, &len, NULL, 0) ||
+		    len != sizeof(t))
+			return;
+#endif
+
+		c->busy		= (uint64_t)t[CP_USER] + (uint64_t)t[CP_NICE] +
+				  (uint64_t)t[CP_SYS] + (uint64_t)t[CP_INTR];
+#if defined(CP_SPIN)
+		c->busy		+= (uint64_t)t[CP_SPIN];
+#endif
+		c->total	= c->busy + (uint64_t)t[CP_IDLE];
 		c->have		|= SAI_SAMPLE_HAVE_CPU;
 	}
 #elif defined(WIN32)

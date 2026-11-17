@@ -131,8 +131,9 @@ What can be measured depends on the builder:
    and its memory the `memory` one; `cat /sys/fs/cgroup/cgroup.controllers`
    on the builder lists what its kernel has.
 
- - macOS and Windows builders report the machine's busy share only; the
-   BSDs and Solaris report which steps were running and nothing measured.
+ - macOS, Windows, FreeBSD, NetBSD and OpenBSD builders report the
+   machine's busy share only; Solaris reports which steps were running and
+   nothing measured.
 
 A builder only sends samples to a sai-server that says it keeps them, and a
 sai-server ignores what an older builder doesn't send, so the two can be
