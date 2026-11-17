@@ -543,16 +543,13 @@ since it started.  Several
 builders serving one platform add up.  The ETAs assume that: a platform's
 queue drains that many at a time, each task taking what it took before.
 
-sai-web shows the plan in two places.  Under each builder in the builder list
-is what its platform will get next: up to three tasks with the time each
-should start and take, a `?` on a guess, the reason as the row's tooltip,
-and a line with how many are queued and when the queue should be done, whose
-tooltip is the policy above in a sentence.  Against each event, in the
-sidebar and in its header, is when the planner expects it to finish and, as
-the tooltip, how many tasks it has left, how many are running and how many
-are guesses; an event waiting on a platform nothing serves says that instead
-of a time.  None of it ticks: it changes when a new plan arrives, which is
-at most every 5 seconds.
+sai-web shows the plan against each event, in the sidebar and in its header:
+when the planner expects it to finish and, as the tooltip, how many tasks it
+has left, how many are running and how many are guesses; an event waiting on
+a platform nothing serves says that instead of a time.  A builder whose
+machine has a step waiting for the load there to drop is outlined, with why
+in its tooltip.  None of it ticks: it changes when a new plan arrives, which
+is at most every 5 seconds.
 
 The reason a task was chosen goes in its log when it's offered, eg
 

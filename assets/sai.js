@@ -1878,10 +1878,9 @@ function render_sb_events()
 }
 
 /*
- * The planner's plan, see "What runs next" in README-planner.md: under each
- * builder, the next few tasks its platform will get and why, and against
- * each event, when it should finish.  Nothing here ticks: it changes when a
- * new plan arrives, which is rate-limited by the server.
+ * The planner's plan, see "What runs next" in README-planner.md: against each
+ * event, when it should finish.  Nothing here ticks: it changes when a new
+ * plan arrives, which is rate-limited by the server.
  */
 
 function sai_plan_fmt_clock(secs)
@@ -1897,70 +1896,6 @@ function sai_plan_fmt_clock(secs)
 		return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()] +
 		       " " + p(d.getHours()) + ":" + p(d.getMinutes());
 	return p(d.getHours()) + ":" + p(d.getMinutes());
-}
-
-function sai_plan_fmt_dur(ms)
-{
-	var s = Math.round(ms / 1000), m;
-
-	if (s < 60)
-		return s + "s";
-	if (s < 3600)
-		return Math.round(s / 60) + "m";
-	m = Math.round((s % 3600) / 60);
-	return Math.floor(s / 3600) + "h" + (m < 10 ? "0" : "") + m + "m";
-}
-
-function sai_plan_platform(platform)
-{
-	var i;
-
-	if (!plan_cache || !plan_cache.platforms)
-		return null;
-	for (i = 0; i < plan_cache.platforms.length; i++)
-		if (plan_cache.platforms[i].platform === platform)
-			return plan_cache.platforms[i];
-
-	return null;
-}
-
-/* the inside of a builder's plan-next block, for its platform */
-function sai_plan_next_html(platform)
-{
-	var pl = sai_plan_platform(platform), s = "", n = 0, i, e;
-
-	if (!pl)
-		return "";
-
-	/* what its machine is carrying, and how far the planner lets it go */
-	if (pl.machine)
-		s += "<div class=\"plan-next-machine\">" + san(pl.machine) +
-		     "</div>";
-
-	if (!pl.queued)
-		return s;
-
-	for (i = 0; pl.next && i < pl.next.length && n < 3; i++) {
-		e = pl.next[i];
-		if (e.running)
-			continue;
-		n++;
-		s += "<div class=\"plan-next-row\" title=\"" + san(e.reason || "") +
-		     (e.quality ? "" : " (no history for it here, a guess)") + "\">" +
-		     "<span class=\"plan-next-n\">" + n + ".</span>" +
-		     "<span class=\"plan-next-task\">" + san(e.taskname) + "</span>" +
-		     "<span class=\"plan-next-when\">" +
-		     (e.start ? san(sai_plan_fmt_clock(e.start)) : "") +
-		     (e.est_ms ? " ~" + san(sai_plan_fmt_dur(e.est_ms)) : "") +
-		     (e.quality ? "" : "?") + "</span></div>";
-	}
-
-	s += "<div class=\"plan-next-sum\" title=\"" + san(plan_cache.strategy || "") + "\">" +
-	     pl.queued + " queued" +
-	     (pl.concurrency > 1 ? ", " + pl.concurrency + " at once" : "") +
-	     (pl.drain ? ", done " + san(sai_plan_fmt_clock(pl.drain)) : "") + "</div>";
-
-	return s;
 }
 
 /* what an event's ETA span should say, and its title */
@@ -2023,25 +1958,6 @@ function sai_plan_apply_events()
 
 function sai_plan_apply()
 {
-	document.querySelectorAll(".plan-next").forEach(function(el) {
-		var name = el.id.substring(9), b = null, i, h;
-
-		for (i = 0; i < last_builder_list.length; i++)
-			if (last_builder_list[i].name === name) {
-				b = last_builder_list[i];
-				break;
-			}
-		if (!b)
-			return;
-
-		h = sai_plan_next_html(b.platform);
-		/* only touch the DOM when what it should show has changed */
-		if (el.dataset.plan !== h) {
-			el.dataset.plan = h;
-			el.innerHTML = h;
-		}
-	});
-
 	sai_plan_apply_events();
 }
 
@@ -5564,6 +5480,16 @@ function createBuilderDiv(plat) {
 
 	platDiv.id = "binfo-" + plat.name;
 	platDiv.title = plat.platform + "@" + plat.name.split('.')[0] + (auth_state === SaiAuthState.LOGGED_IN_GRANT_ADMIN && plat.peer_ip ? " / " + plat.peer_ip : "");
+	/*
+	 * A step on its machine is waiting for the load there to drop, see
+	 * "How much to run at once" in README-planner.md: the tile is outlined,
+	 * and the tooltip says why
+	 */
+	if (plat.plan_state === 1) {
+		platDiv.className += " plan-waiting";
+		platDiv.title += "\na step waits" +
+				 (plat.plan_info ? ", " + plat.plan_info : "");
+	}
 
 	let plat_parts = plat.platform.split('/');
 	let plat_os = plat_parts[0] || 'generic';
@@ -5592,17 +5518,6 @@ function createBuilderDiv(plat) {
 		     `</div>`;
 	if (auth_state === SaiAuthState.LOGGED_IN_GRANT_ADMIN && plat.peer_ip)
 		innerHTML += `<div class="plat-peer-ip">${hsanitize(plat.peer_ip)}</div>`;
-	/*
-	 * A step on its machine is waiting for the load there to drop, see
-	 * "How much to run at once" in README-planner.md
-	 */
-	if (plat.plan_state === 1) {
-		platDiv.className += " plan-waiting";
-		innerHTML += `<div class="plan-state">a step waits, ${hsanitize(plat.plan_info || "")}</div>`;
-	}
-	/* what the planner has lined up for its platform, filled from the plan */
-	innerHTML += `<div class="plan-next" id="plannext-${hsanitize(plat.name)}">` +
-		     sai_plan_next_html(plat.platform) + `</div>`;
 	innerHTML +=  `</td></tr></tbody></table>`;
 
 	platDiv.innerHTML = innerHTML;

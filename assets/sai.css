@@ -747,6 +747,8 @@ div.ibuil {
 	-webkit-user-select: none;
 	cursor: pointer;
 	width: 80px;
+	/* nothing inside it may spill past its border */
+	overflow: hidden;
 }
 
 div.ibuil table {
@@ -1454,7 +1456,6 @@ table.comp.adhoc {
 
 /* the index of the machine a platform is on: same index, same machine */
 .hw-badge {
-	flex-shrink: 0;
 	font-size: 6pt;
 	font-weight: normal;
 	line-height: 1.4;
@@ -1463,8 +1464,13 @@ table.comp.adhoc {
 	border-radius: 3px;
 	background: #d8dce8;
 	color: #334;
-	/* a sai-virt VM's name is long: the title has all of it */
+	/*
+	 * A sai-virt VM's name is long: it gives way, after the builder's own
+	 * name and before the platform icons, and the title has all of it
+	 */
 	max-width: 9em;
+	min-width: 0;
+	flex-shrink: 1;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -1472,63 +1478,10 @@ table.comp.adhoc {
 
 /*
  * A step on the platform's machine is waiting for the load there to drop,
- * see "How much to run at once" in README-planner.md
+ * see "How much to run at once" in README-planner.md: the tooltip says why
  */
-.plan-state {
-	font-size: 6pt;
-	margin-top: 2px;
-	padding: 0 3px;
-	border-radius: 3px;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
 div.ibuil.plan-waiting {
 	outline: 2px dashed #c08a20;
-}
-div.ibuil.plan-waiting .plan-state {
-	background: #f3e2b8;
-	color: #5a4010;
-}
-
-/*
- * What the planner has lined up for a builder's platform, see "What runs next"
- * in README-planner.md: a few rows of task, start time and expected length,
- * each with its reason as a tooltip, and a summary line
- */
-.plan-next {
-	font-size: 6pt;
-	margin-top: 2px;
-	color: #334;
-}
-.plan-next-row {
-	display: flex;
-	gap: 3px;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-.plan-next-n {
-	flex-shrink: 0;
-	color: #778;
-}
-.plan-next-task {
-	flex: 1 1 auto;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-.plan-next-when {
-	flex-shrink: 0;
-	color: #556;
-}
-.plan-next-sum {
-	color: #778;
-	border-top: 1px solid #dde;
-	margin-top: 1px;
-}
-.plan-next-machine {
-	color: #567;
 }
 
 /* when the planner expects an event to finish */
