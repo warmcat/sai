@@ -268,6 +268,12 @@ saiw_occupancy_cut_before(const saiw_occ_cut_t *c, int ncuts, int64_t t)
  * A slice's busy share is the busy time sampled in it over the slice's whole
  * length, so one that's only partly covered by samples is as idle as the
  * part that isn't.
+ *
+ * A sample without SAI_SAMPLE_HAVE_CPU is from a machine that couldn't say
+ * how busy it was, so its 0 means nothing: its time is left out of what the
+ * busy time is shared over, and a slice with only those in it is -1, not
+ * measured.  If none of the machine's samples could say, its busy_x1000 is
+ * -1 too.
  */
 
 static int
@@ -280,7 +286,9 @@ saiw_occupancy_machine(struct vhd *vhd, const saiw_occ_machine_t *m,
 							      m->first_ms),
 		c1 = m->last_ms - saiw_occupancy_cut_before(c, ncuts,
 							     m->last_ms),
-		busy_slice[SAIW_OCC_SLICES], busy_ms = 0, cut = 0;
+		busy_slice[SAIW_OCC_SLICES], have_slice[SAIW_OCC_SLICES],
+		nm_slice[SAIW_OCC_SLICES], busy_ms = 0, have_ms = 0,
+		nm_ms = 0, cut = 0, d;
 	/* as its samples are filed below, by their middles */
 	int k0 = (int)((c0 + (SAIW_OCC_SAMPLE_MS / 2) - t0) / slice_ms),
 	    k1 = (int)((c1 - (SAIW_OCC_SAMPLE_MS / 2) - t0) / slice_ms),
@@ -294,6 +302,8 @@ saiw_occupancy_machine(struct vhd *vhd, const saiw_occ_machine_t *m,
 		return 1;
 
 	memset(busy_slice, 0, sizeof(busy_slice));
+	memset(have_slice, 0, sizeof(have_slice));
+	memset(nm_slice, 0, sizeof(nm_slice));
 	memset(run, 0, sizeof(run));
 
 	/*
@@ -302,7 +312,10 @@ saiw_occupancy_machine(struct vhd *vhd, const saiw_occ_machine_t *m,
 	 */
 	if (sqlite3_prepare_v2(vhd->pdb_samples,
 			"SELECT (unix_ms - ms / 2 - ?1) / ?2 AS k, "
-			"sum(busy_x1000 * ms), max(running), max(cores) "
+			"sum(CASE WHEN have & ?6 THEN busy_x1000 * ms "
+				"ELSE 0 END), max(running), max(cores), "
+			"sum(CASE WHEN have & ?6 THEN ms ELSE 0 END), "
+			"sum(CASE WHEN have & ?6 THEN 0 ELSE ms END) "
 			"FROM samples WHERE hardware = ?3 AND unix_ms > ?4 "
 			"AND unix_ms <= ?5 GROUP BY k", -1, &sm, NULL) !=
 								SQLITE_OK) {
@@ -336,18 +349,25 @@ saiw_occupancy_machine(struct vhd *vhd, const saiw_occ_machine_t *m,
 		sqlite3_bind_text(sm, 3, m->hw, -1, SQLITE_STATIC);
 		sqlite3_bind_int64(sm, 4, lo);
 		sqlite3_bind_int64(sm, 5, hi);
+		sqlite3_bind_int(sm, 6, SAI_SAMPLE_HAVE_CPU);
 
 		while (sqlite3_step(sm) == SQLITE_ROW) {
-			int64_t b = sqlite3_column_int64(sm, 1);
+			int64_t b = sqlite3_column_int64(sm, 1),
+				hv = sqlite3_column_int64(sm, 4),
+				nm = sqlite3_column_int64(sm, 5);
 			int r = sqlite3_column_int(sm, 2),
 			    cs = sqlite3_column_int(sm, 3);
 
 			k = sqlite3_column_int(sm, 0);
-			if (k < k0 || k > k1 || b < 0)
+			if (k < k0 || k > k1 || b < 0 || hv < 0 || nm < 0)
 				continue;
 
 			busy_ms += b / 1000;
 			busy_slice[k] += b;
+			have_ms += hv;
+			have_slice[k] += hv;
+			nm_ms += nm;
+			nm_slice[k] += nm;
 			r = r < 0 ? 0 : r > 255 ? 255 : r;
 			if (r > run[k])
 				run[k] = (uint8_t)r;
@@ -360,14 +380,29 @@ saiw_occupancy_machine(struct vhd *vhd, const saiw_occ_machine_t *m,
 
 	lws_json_purify(esc, m->hw, sizeof(esc), NULL);
 
+	/*
+	 * What the busy time is shared over: the span, less what no sample
+	 * could say about, but never less than what they could
+	 */
+	d = (c1 - c0) - nm_ms;
+	if (d < have_ms)
+		d = have_ms;
+
 	p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
 			  "%s{\"hw\":\"%s\",\"cores\":%d,\"span_ms\":%lld,"
 			  "\"busy_x1000\":%d,\"k\":%d,\"b\":[",
-			  first ? "" : ",", esc, cores,
-			  			  (long long)(c1 - c0),
-			  (int)((busy_ms * 1000) / (c1 - c0)), k0);
+			  first ? "" : ",", esc, cores, (long long)(c1 - c0),
+			  !have_ms && nm_ms ? -1 :
+				(int)((busy_ms * 1000) / (d > 0 ? d : c1 - c0)),
+			  k0);
 	for (n = k0; n <= k1; n++) {
-		int64_t pc = busy_slice[n] / (slice_ms * 10);
+		int64_t pc = -1;
+
+		d = slice_ms - nm_slice[n];
+		if (d < have_slice[n])
+			d = have_slice[n];
+		if (have_slice[n] || !nm_slice[n])
+			pc = busy_slice[n] / (d * 10);
 
 		p += lws_snprintf(p, lws_ptr_diff_size_t(end, p), "%s%d",
 				  n == k0 ? "" : ",", pc > 100 ? 100 : (int)pc);

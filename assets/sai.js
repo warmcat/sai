@@ -3552,6 +3552,11 @@ function sai_problems_toggle(gid)
  * each is and how long it was.  A cut is a dashed line down every row, and is
  * listed under them.
  *
+ * A machine that can't say how busy its cores were sends samples that say
+ * so, and sai-web leaves them out: such a slice is -1 in "b", drawn as not
+ * measured, and a machine none of whose samples could say has a busy_x1000
+ * of -1.
+ *
  * It's a strip between the event's header and its tasks: closed, each kind of
  * machine and how busy it was kept overall; open, a row for each machine with
  * the same time axis, so a gap on one lines up with what the others were
@@ -3823,6 +3828,9 @@ function sai_occ_kinds(o)
 			kinds.push(k);
 		}
 		k.n++;
+		/* one that couldn't say how busy it was isn't 0% busy */
+		if (m.busy_x1000 < 0)
+			continue;
 		k.busy += (m.busy_x1000 * m.span_ms) / 1000;
 		k.span += m.span_ms;
 	}
@@ -3830,15 +3838,44 @@ function sai_occ_kinds(o)
 	return kinds;
 }
 
-/* the machine's slices as a stepped area, in a box nslices wide and 100 high */
+/*
+ * the machine's slices as a stepped area, in a box nslices wide and 100 high;
+ * a slice that wasn't measured has none
+ */
 function sai_occ_path(m)
 {
 	var d = "M" + m.k + ",100", n;
 
 	for (n = 0; n < m.b.length; n++)
-		d += "V" + (100 - m.b[n]) + "H" + (m.k + n + 1);
+		d += "V" + (m.b[n] < 0 ? 100 : 100 - m.b[n]) +
+		     "H" + (m.k + n + 1);
 
 	return d + "V100Z";
+}
+
+/* the runs of slices that weren't measured, shaded the height of the row */
+function sai_occ_nm_svg(m)
+{
+	var s = "", n, f;
+
+	for (n = 0; n < m.b.length; n++) {
+		if (m.b[n] >= 0)
+			continue;
+		for (f = n; n + 1 < m.b.length && m.b[n + 1] < 0; n++)
+			;
+		s += "<rect class=\"occ-nm\" x=\"" + (m.k + f) +
+		     "\" y=\"0\" width=\"" + (n - f + 1) +
+		     "\" height=\"100\"/>";
+	}
+
+	return s;
+}
+
+/* the share of its cores a machine kept busy, as words */
+function sai_occ_pct(busy_x1000)
+{
+	return busy_x1000 < 0 ? "not measured" :
+		Math.round(busy_x1000 / 10) + "%";
 }
 
 function sai_occ_html()
@@ -3858,8 +3895,9 @@ function sai_occ_html()
 		s += "<span class=\"occ-kind\">" + san(kinds[n].name) +
 		     (kinds[n].n > 1 ? " ×" + kinds[n].n : "") +
 		     " <b>" + (kinds[n].span ? Math.round((kinds[n].busy *
-					100) / kinds[n].span) : 0) +
-		     "%</b></span>";
+					100) / kinds[n].span) + "%" :
+					"not measured") +
+		     "</b></span>";
 	s += "</div>";
 
 	if (!sai_occ.open)
@@ -3879,17 +3917,18 @@ function sai_occ_html()
 		     (m.cores ? " <span class=\"occ-dim\">" + m.cores +
 				" cores</span>" : "") + "</th>" +
 		     "<td class=\"occ-num\"><b>" +
-		     Math.round(m.busy_x1000 / 10) + "%</b> " +
+		     sai_occ_pct(m.busy_x1000) + "</b> " +
 		     "<span class=\"occ-dim\">of " + sai_occ_dur(m.span_ms) +
 		     "</span></td><td class=\"occ-plot\">" +
 		     "<svg class=\"occ-svg\" data-m=\"" + n + "\" " +
 		     "viewBox=\"0 0 " + nsl + " 100\" " +
 		     "preserveAspectRatio=\"none\" role=\"img\" " +
 		     "aria-label=\"" + san(m.hw) + " busy " +
-		     Math.round(m.busy_x1000 / 10) + "% of " +
+		     sai_occ_pct(m.busy_x1000) + " of " +
 		     sai_occ_dur(m.span_ms) + "\">" +
 		     "<rect class=\"occ-span\" x=\"" + m.k + "\" y=\"0\" " +
 		     "width=\"" + m.b.length + "\" height=\"100\"/>" +
+		     sai_occ_nm_svg(m) +
 		     "<path class=\"occ-area\" d=\"" + sai_occ_path(m) + "\"/>" +
 		     sai_occ_cuts_svg(o) +
 		     "<rect class=\"occ-cursor\" x=\"0\" y=\"0\" width=\"1\" " +
@@ -3936,7 +3975,8 @@ function sai_occ_point(ev)
 	at.textContent = sai_occ_hhmm(sai_occ_time(o, k * o.slice_ms), 1) + "  " +
 		m.hw + ": " + (i < 0 || i >= m.b.length ?
 			"none of this event's steps here" :
-			m.b[i] + "% busy, " + m.r[i] +
+			(m.b[i] < 0 ? "busy share not measured" :
+				m.b[i] + "% busy") + ", " + m.r[i] +
 			(m.r[i] === 1 ? " step" : " steps") + " running");
 }
 

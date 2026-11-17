@@ -133,7 +133,8 @@ What can be measured depends on the builder:
 
  - macOS, Windows, FreeBSD, NetBSD and OpenBSD builders report the
    machine's busy share only; Solaris reports which steps were running and
-   nothing measured.
+   nothing measured.  An event's page shows a machine's time that wasn't
+   measured as that, not as idle.
 
 A builder only sends samples to a sai-server that says it keeps them, and a
 sai-server ignores what an older builder doesn't send, so the two can be

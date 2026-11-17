@@ -3634,6 +3634,12 @@ div.sync-row.sync-ours {
 	fill: #2f6fb5;
 }
 
+/* where the machine couldn't say how busy its cores were */
+.occ-nm {
+	fill: #94a3b8;
+	opacity: 0.45;
+}
+
 /* where a long stretch with nothing of the event's running was cut out */
 .occ-cut {
 	stroke: #b45309;
@@ -3675,6 +3681,11 @@ div.sync-row.sync-ours {
 
 	.occ-area {
 		fill: CanvasText;
+	}
+
+	.occ-nm {
+		fill: GrayText;
+		opacity: 1;
 	}
 
 	.occ-cut {
