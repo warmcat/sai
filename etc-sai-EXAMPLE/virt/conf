@@ -4,6 +4,13 @@
         "hostname":     "virt-host-1",
         "max_vms":      4,
 
+        # Optional: a platform that already has VMs waits this many seconds,
+        # for each VM the host is running, before it's given another slot,
+        # so demand for other platforms arriving a little later still finds
+        # one.  Default 10, 0 to spawn as soon as there's demand.
+        #
+        # "spawn_spread": 10,
+
         # Optional: where we keep what we know of our running VMs, so a
         # sai-virt restarted while they run carries on with them.  Default
         # /dev/shm, or on macOS /Users/Shared/sai-virt, where the VMs' disks

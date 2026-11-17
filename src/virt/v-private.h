@@ -46,6 +46,12 @@ typedef struct sai_virt_ops {
  */
 #define SAIV_LEFT_EMPTY_HOLD_US		(30 * LWS_US_PER_SEC)
 #define SAIV_LEFT_EMPTY_HOLD_MAX_US	(15 * 60 * LWS_US_PER_SEC)
+/*
+ * Default "spawn_spread": a platform that already has VMs waits this long,
+ * for each VM the host is running, since its last spawn before it's given
+ * another slot, see saiv_try_spawn()
+ */
+#define SAIV_SPAWN_SPREAD_S		10
 
 /*
  * Where we keep what we know of our running VMs by default, see state_dir.
@@ -76,7 +82,8 @@ typedef struct saiv_plat {
 	char			base_image[256];
 	char			overlay_size[32];
 
-	int			wait_magnification;
+	/* when we last spawned a VM for it, 0 for never */
+	lws_usec_t		last_spawn_us;
 
 	/*
 	 * Rounds of VMs in a row that left without ever having work, and until
@@ -123,9 +130,13 @@ struct sai_virt {
 	const sai_virt_ops_t	*ops;
 
 	lws_sorted_usec_list_t	sul_watch;
+	/* when a platform held back by spawn_spread may have a slot */
+	lws_sorted_usec_list_t	sul_spawn;
 
 	int			running_vms;
 	int			max_vms;
+	/* "spawn_spread" in the conf, see saiv_try_spawn() */
+	int			spawn_spread_s;
 
 	const char		*bind;		/* iface or address builders reach us on */
 	const char		*perms;		/* user:group */

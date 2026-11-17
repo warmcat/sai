@@ -161,6 +161,7 @@ static const char * const paths_global[] = {
 	"port",
 	"state_dir",
 	"vz_helper",
+	"spawn_spread",
 };
 
 enum {
@@ -171,6 +172,7 @@ enum {
 	VJG_PORT,
 	VJG_STATE_DIR,
 	VJG_VZ_HELPER,
+	VJG_SPAWN_SPREAD,
 };
 
 static signed char
@@ -219,6 +221,12 @@ saiv_conf_global_cb(struct lejp_ctx *ctx, char reason)
 
 		case VJG_VZ_HELPER:
 			v->vz_helper = strdup(ctx->buf);
+			break;
+
+		case VJG_SPAWN_SPREAD:
+			v->spawn_spread_s = atoi(ctx->buf);
+			if (v->spawn_spread_s < 0)
+				v->spawn_spread_s = 0;
 			break;
 		}
 	}

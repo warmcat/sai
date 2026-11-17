@@ -74,6 +74,7 @@ int main(int argc, const char **argv)
 		lws_strncpy(virt.hostname, "unknown", sizeof(virt.hostname));
 
 	virt.max_vms = 4;
+	virt.spawn_spread_s = SAIV_SPAWN_SPREAD_S;
 	virt.port = 8000;
 
 	const struct lws_protocols *pprotocols[] = {
@@ -173,6 +174,7 @@ int main(int argc, const char **argv)
 		;
 
 	lws_sul_cancel(&virt.sul_watch);
+	lws_sul_cancel(&virt.sul_spawn);
 	saicom_fleetlog_destroy();
 
 	lws_start_foreach_dll_safe(struct lws_dll2 *, d, d1, virt.sai_server_owner.head) {

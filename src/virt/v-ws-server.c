@@ -232,7 +232,7 @@ saiv_plat_offers(const saiv_plat_t *vp, const char *platform)
  * VMs booting, refusing, leaving and being replaced, a thousand boots an
  * hour, since the demand they never met was still there each time one left.
  *
- * So it holds its platform back from the wheel, for 30s the first time and
+ * So it holds its platform back from being spawned for, for 30s the first time and
  * twice as long each round after, up to 15 minutes: the VMs of a round all
  * leave within a few seconds of each other, and count once.  The first VM
  * of the platform seen with work ends it.  A platform held back just isn't
@@ -433,109 +433,154 @@ saiv_plat_demand(const sai_platform_pending_task_t *t, saiv_plat_t **pvp)
 	return need - uncommitted;
 }
 
+/* if any of the pending task entries wants another VM of the platform */
+
+static int
+saiv_plat_wants(const sai_platform_pending_tasks_t *pt, const saiv_plat_t *vp)
+{
+	lws_start_foreach_dll(struct lws_dll2 *, p, pt->tasks.head) {
+		const sai_platform_pending_task_t *t = lws_container_of(p,
+					sai_platform_pending_task_t, list);
+		saiv_plat_t *found_vp;
+
+		if (saiv_plat_demand(t, &found_vp) > 0 && found_vp == vp)
+			return 1;
+
+	} lws_end_foreach_dll(p);
+
+	return 0;
+}
+
+static void
+saiv_spawn_cb(lws_sorted_usec_list_t *sul)
+{
+	saiv_try_spawn();
+}
+
+/*
+ * Which platform gets the next free slot.
+ *
+ * The slots are shared out between the platforms that want VMs: the one with
+ * the fewest VMs gets the slot, and between ones with as many, the one that
+ * was spawned for longest ago, so platforms wanting VMs at the same time take
+ * slots in turn.  How much more a platform wants doesn't matter, only that it
+ * wants more: eight fedora tasks don't outweigh one freebsd task.
+ *
+ * Demand doesn't all arrive at once though: sai-server tells us about the
+ * fedora tasks of an event a moment before its ubuntu and freebsd ones, and a
+ * VM, once it has a task, keeps its slot for as long as its event has work
+ * for it.  Filling every slot with fedora the moment we hear about it would
+ * leave the others waiting for whole fedora builds to finish.
+ *
+ * So a platform with no VMs gets a free slot at once, but one that already has
+ * VMs waits, since its own last spawn, spawn_spread seconds for each VM the
+ * host is running: a little longer for each slot that's taken, giving demand
+ * for the other platforms a chance to turn up while there are still slots for
+ * it.  A VM that's booting already takes some of its platform's tasks, and,
+ * with several builder instances, it may take all of them, so the wait often
+ * also saves spawning a VM that would have had nothing to do.
+ */
+
 void
 saiv_try_spawn(void)
 {
 	sai_platform_pending_tasks_t *pt = virt.pending_tasks;
+	lws_usec_t spread = (lws_usec_t)virt.spawn_spread_s * LWS_US_PER_SEC;
 
-	if (!pt || !pt->tasks.head)
+	if (!pt || !pt->tasks.head || !virt.ops)
 		return;
 
 	while (virt.running_vms < virt.max_vms) {
-		int total_wheel_weight = 0;
-
-		/* Step 1: Count true demand */
-		lws_start_foreach_dll(struct lws_dll2 *, p, pt->tasks.head) {
-			sai_platform_pending_task_t *t = lws_container_of(p, sai_platform_pending_task_t, list);
-			saiv_plat_t *found_vp;
-			int true_demand = saiv_plat_demand(t, &found_vp);
-
-			if (true_demand > 0)
-				/* Apply wait magnification factor */
-				total_wheel_weight += true_demand + found_vp->wait_magnification;
-		} lws_end_foreach_dll(p);
-
-		if (total_wheel_weight == 0)
-			break;
-
-		/* Step 2: Roll the dice */
-		uint32_t r;
-		lws_get_random(virt.context, &r, sizeof(r));
-		int target = (int)(r % (uint32_t)total_wheel_weight);
-
+		lws_usec_t now = lws_now_usecs(), next = 0;
 		saiv_plat_t *winner = NULL;
+		saiv_vm_t *vm;
+		int i;
 
-		lws_start_foreach_dll(struct lws_dll2 *, p, pt->tasks.head) {
-			sai_platform_pending_task_t *t = lws_container_of(p, sai_platform_pending_task_t, list);
-			saiv_plat_t *found_vp;
-			int true_demand = saiv_plat_demand(t, &found_vp);
+		lws_start_foreach_dll(struct lws_dll2 *, d, virt.plat_owner.head) {
+			saiv_plat_t *vp = lws_container_of(d, saiv_plat_t, list);
 
-			if (true_demand > 0) {
-				target -= (true_demand + found_vp->wait_magnification);
-				if (target < 0) {
-					winner = found_vp;
-					break;
-				} else {
-					/* This platform wasn't picked, increase its wait magnification */
-					found_vp->wait_magnification++;
+			if (!saiv_plat_wants(pt, vp))
+				continue;
+
+			if (vp->vm_owner.count) {
+				lws_usec_t due = vp->last_spawn_us +
+					(lws_usec_t)virt.running_vms * spread;
+
+				if (now < due) {
+					if (!next || due < next)
+						next = due;
+					continue;
 				}
 			}
-		} lws_end_foreach_dll(p);
 
-		/* Step 3: Spawn the winner and reset its magnification */
-		if (winner && virt.ops) {
-			lwsl_notice("%s: Wheel picked platform %s (wait factor %d reset)\n", 
-				    __func__, winner->name, winner->wait_magnification);
-			
-			saiv_vm_t *vm = malloc(sizeof(*vm));
-			if (vm) {
-				int i;
-				memset(vm, 0, sizeof(*vm));
-				vm->plat = winner;
-				
-				/* Find lowest unused index */
-				for (i = 0; i < virt.max_vms; i++) {
-					int used = 0;
-					lws_start_foreach_dll(struct lws_dll2 *, d, winner->vm_owner.head) {
-						saiv_vm_t *v = lws_container_of(d, saiv_vm_t, list);
-						if (v->vm_index == i) {
-							used = 1;
-							break;
-						}
-					} lws_end_foreach_dll(d);
-					if (!used)
-						break;
-				}
-				vm->vm_index = i;
-				
-				lws_snprintf(vm->name, sizeof(vm->name), "sai-vm-%s-%d", winner->name, vm->vm_index);
-				lws_dll2_add_tail(&vm->list, &winner->vm_owner);
+			if (!winner ||
+			    vp->vm_owner.count < winner->vm_owner.count ||
+			    (vp->vm_owner.count == winner->vm_owner.count &&
+			     vp->last_spawn_us < winner->last_spawn_us))
+				winner = vp;
 
-				virt.running_vms++;
-				winner->wait_magnification = 0;
-				/* which instance of the name it is, see v-token.c */
-				saiv_vm_token_new(vm);
-				if (virt.ops->spawn(&virt, vm)) {
-					/* saiv_watch_cb() will try again */
-					lwsl_err("%s: Failed to spawn VM %s\n", __func__, vm->name);
-					lws_dll2_remove(&vm->list);
-					saiv_vm_token_forget(vm);
-					free(vm);
-					virt.running_vms--;
-					break;
-				}
+		} lws_end_foreach_dll(d);
 
-				saiv_vms_tell_servers();
-
-				/* Clean up if it never connects and terminates itself */
-				lws_sul_schedule(virt.context, 0, &vm->sul_timeout,
-						 saiv_vm_timeout_cb,
-						 SAIV_VM_FIRST_CONTACT_US);
-			} else
-				break; /* OOM: don't spin */
-		} else {
+		if (!winner) {
+			if (next)
+				lws_sul_schedule(virt.context, 0, &virt.sul_spawn,
+						 saiv_spawn_cb, next - now);
 			break;
 		}
+
+		lwsl_notice("%s: Picked platform %s (%d VMs of its own, %d of "
+			    "%d slots taken)\n", __func__, winner->name,
+			    (int)winner->vm_owner.count, virt.running_vms,
+			    virt.max_vms);
+
+		vm = malloc(sizeof(*vm));
+		if (!vm)
+			break; /* OOM: don't spin */
+
+		memset(vm, 0, sizeof(*vm));
+		vm->plat = winner;
+
+		/* Find lowest unused index */
+		for (i = 0; i < virt.max_vms; i++) {
+			int used = 0;
+
+			lws_start_foreach_dll(struct lws_dll2 *, d,
+					      winner->vm_owner.head) {
+				saiv_vm_t *v = lws_container_of(d, saiv_vm_t, list);
+
+				if (v->vm_index == i) {
+					used = 1;
+					break;
+				}
+			} lws_end_foreach_dll(d);
+			if (!used)
+				break;
+		}
+		vm->vm_index = i;
+
+		lws_snprintf(vm->name, sizeof(vm->name), "sai-vm-%s-%d",
+			     winner->name, vm->vm_index);
+		lws_dll2_add_tail(&vm->list, &winner->vm_owner);
+
+		virt.running_vms++;
+		/* which instance of the name it is, see v-token.c */
+		saiv_vm_token_new(vm);
+		if (virt.ops->spawn(&virt, vm)) {
+			/* saiv_watch_cb() will try again */
+			lwsl_err("%s: Failed to spawn VM %s\n", __func__, vm->name);
+			lws_dll2_remove(&vm->list);
+			saiv_vm_token_forget(vm);
+			free(vm);
+			virt.running_vms--;
+			break;
+		}
+
+		winner->last_spawn_us = now;
+		saiv_vms_tell_servers();
+
+		/* Clean up if it never connects and terminates itself */
+		lws_sul_schedule(virt.context, 0, &vm->sul_timeout,
+				 saiv_vm_timeout_cb, SAIV_VM_FIRST_CONTACT_US);
 	}
 }
 

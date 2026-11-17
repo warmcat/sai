@@ -61,6 +61,7 @@ sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.ta
 
 * **link-key**: The fleet link secret; `sai-server` refuses the connection without it.  It's a secret, keep the conf readable only by root.
 * **max_vms**: The maximum number of concurrent VM instances allowed to run on this host.
+* **spawn_spread**: Optional, seconds, default 10: how long a platform that already has VMs waits, for each VM the host is running, since it was last spawned for, before it's given another slot.  A platform with no VMs gets a free slot at once.  0 hands out slots as soon as there's demand.  See section 4.
 * **bind**: The interface name, or address, to listen on for the builders in the VMs: the bridge of the libvirt network they're on, `virbr0` for libvirt's `default` network.  Without it, `sai-virt` warns, and listens on every interface.
 * **port**: The port to listen on for the builders, default 8000.  The builders' `sai-power` url has to match.
 * **servers**: Array of `sai-server` WebSocket endpoints to connect to.
@@ -328,7 +329,7 @@ To check it all works, have a task for that platform pending (eg, reset one for 
 journalctl -u sai-virt -f
 ```
 
-You should see `Wheel picked platform ...`, `Spawning ephemeral VM sai-vm-...`, then `whoami from ...: sai-vm-...` once the builder inside has started.  To debug a spawned VM, it's on the same network and has your key, so you can find it with `sudo virsh list` and `sudo virsh domifaddr sai-vm-...` and ssh in, or use its console.
+You should see `Picked platform ...`, `Spawning ephemeral VM sai-vm-...`, then `whoami from ...: sai-vm-...` once the builder inside has started.  To debug a spawned VM, it's on the same network and has your key, so you can find it with `sudo virsh list` and `sudo virsh domifaddr sai-vm-...` and ssh in, or use its console.
 
 If instead you see `... left without ever having work, with tasks for ... still unmet, round 1: not spawning another for it for 30s`, the VM came up, its builder connected, and it asked to be destroyed without `sai-server` ever listing it as having a task, although tasks for its platform were still waiting: usually because the builder in the image refused what it was offered, which its log in the VM, or the task's log on `sai-server`, says why.  `sai-virt` waits twice as long before each further round of the platform's VMs that leaves like that, up to 15 minutes, rather than booting one after another into the same refusal, and spawns freely again once one of the platform's VMs is seen with work.  A VM that leaves empty because the work was cancelled, or another builder took it first, doesn't count.
 
@@ -341,6 +342,10 @@ So the basis VM's builder conf should **not** carry `power_controller`, `power-o
 ---
 
 ## 4. How a VM is spawned
+
+`sai-virt` shares the host's `max_vms` slots out between the platforms that have tasks waiting: a free slot goes to the platform with the fewest VMs, and between platforms with as many, to the one spawned for longest ago, so platforms wanting VMs at the same time take slots in turn.  How many tasks a platform has waiting doesn't matter, only that it has some.
+
+Demand doesn't all arrive at once though: `sai-server` may tell `sai-virt` about an event's fedora tasks a moment before its ubuntu and freebsd ones, and a VM, once it has a task, keeps its slot as long as its event has work for it.  So while a platform with no VMs gets a free slot at once, one that already has VMs waits `spawn_spread` seconds for each VM the host is running, since it was last spawned for, before it gets another: with the default 10s, on a host with 8 slots, a single platform's second VM follows its first after 10s, its fifth after another 40s, and its eighth after another 70s.  That gives the other platforms' demand a chance to turn up while there are still slots for it.  The VMs already booting take some of the platform's tasks, or, if their builders run several instances, all of them, so the wait often also saves spawning a VM that would have had nothing to do.
 
 When `sai-virt` decides to spawn a VM for a platform:
 
