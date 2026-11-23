@@ -949,6 +949,8 @@ typedef struct sai_uuid_list {
 	int				demand;
 	int				step;		/* 1-based, that the demand is for */
 	lws_usec_t			step_started;
+	/* server: when the step's demand came off, its row in, 0 if it's on */
+	lws_usec_t			step_ended;
 	lws_usec_t			plan_wall;	/* how long the plan gave it, 0 unknown */
 	int				own;		/* the cores it can use, x1000 */
 	uint64_t			work;		/* its work, us of a core, 0 unknown */

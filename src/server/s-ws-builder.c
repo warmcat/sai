@@ -1386,9 +1386,16 @@ sais_process_rej(struct vhd *vhd, struct pss *pss,
 		// sais_task_clear_build_and_logs(vhd, rej->task_uuid, 1);
 	}
 
-	if (rej->reason == SAI_TASK_REASON_DESTROYED && !stale && !requeued)
+	if (rej->reason == SAI_TASK_REASON_DESTROYED && !stale && !requeued) {
 		/* uuid will not be found listed as inflight for this */
 		sais_create_and_offer_task_step(vhd, rej->task_uuid);
+		/*
+		 * New tasks weren't offered to the platform while the step
+		 * was ending, see sais_allocate_task(): they may be now
+		 */
+		lws_sul_schedule(sp->cx, 0, &sp->sul_find_jobs,
+				 sais_plat_find_jobs_cb, 1);
+	}
 
 	sais_list_builders(vhd);
 

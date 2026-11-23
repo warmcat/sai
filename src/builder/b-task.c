@@ -1454,26 +1454,6 @@ saib_task_destroy(struct sai_nspawn *ns)
 		lws_ss_destroy(&h);
 	} lws_end_foreach_dll_safe(d, d1);
 
-	/*
-	 * If able, builder should reintroduce himself to get
-	 * another task
-	 */
-
-	if (ns->spm) {
-
-		saib_srv_queue_json_fragments_helper(ns->spm->ss,
-				lsm_schema_map_plat,
-				LWS_ARRAY_SIZE(lsm_schema_map_plat),
-				&builder.sai_plat_owner);
-
-               /*
-                * If spm is holding on to us as the last reference point,
-                * we can't be used any more since we are goneski
-                */
-               if (ns->spm->last_logging_nspawn == &ns->list)
-                       ns->spm->last_logging_nspawn = NULL;
-	}
-
 	if (ns->list.owner && ns->list.owner->count == 1) {
 		int m = 0;
 
@@ -1549,6 +1529,33 @@ saib_task_destroy(struct sai_nspawn *ns)
 			lws_sul_schedule(builder.context, 0,
 					 &ns->spm->sul_load_report,
 					 saib_sul_load_report_cb, 1);
+	}
+
+	/*
+	 * If able, builder should reintroduce himself to get another task.
+	 *
+	 * Only after saying the step ended: the server takes our
+	 * reintroduction as room for more, and until it hears the step
+	 * ended, the task still looks to it like it's running, not waiting
+	 * for its next step.  So it offered a new task into the gap, counted
+	 * it as load when it planned the next step a moment later, and
+	 * held that step back for it, only for us to refuse the new task to
+	 * keep that step's slot.
+	 */
+
+	if (ns->spm) {
+
+		saib_srv_queue_json_fragments_helper(ns->spm->ss,
+				lsm_schema_map_plat,
+				LWS_ARRAY_SIZE(lsm_schema_map_plat),
+				&builder.sai_plat_owner);
+
+               /*
+                * If spm is holding on to us as the last reference point,
+                * we can't be used any more since we are goneski
+                */
+               if (ns->spm->last_logging_nspawn == &ns->list)
+                       ns->spm->last_logging_nspawn = NULL;
 	}
 
 	if (ns->script_path[0])

@@ -460,8 +460,8 @@ bail:
  * untrusted event's tasks: it outlives the event, and whatever the event
  * leaves behind on it, the next event it builds would get.
  *
- * continuing_only is set when the builder refused a new task: only a task it
- * already started may be found for it then.
+ * continuing_only is set when the builder refused a new task, or one of its
+ * steps is ending: only a task it already started may be found for it then.
  */
 static const sai_task_t *
 sais_task_pending(struct vhd *vhd, struct pss *pss, sai_plat_t *cb,
@@ -923,6 +923,38 @@ sais_platforms_with_tasks_pending(struct vhd *vhd)
 }
 
 /*
+ * A builder sends a step's row when the step's process ends, and says the
+ * step ended a little after.  Between the two, the row has taken the step's
+ * load off its machine, but the task still looks like it's running, not
+ * waiting for its next step, so it isn't found as one.  A new task offered
+ * to the platform in that gap is counted as load when the next step is
+ * planned a moment later, and can have it held back, only for the builder to
+ * refuse the new task to keep the next step's slot.  So in the gap only the
+ * next steps of tasks the builder started are offered.
+ *
+ * If the end of the step doesn't come, it's not waited for for long.
+ */
+
+#define SAIS_STEP_ENDING_US	(30 * LWS_US_PER_SEC)
+
+static int
+sais_plat_step_ending(sai_plat_t *sp)
+{
+	lws_usec_t now = lws_now_usecs();
+
+	lws_start_foreach_dll(struct lws_dll2 *, p, sp->inflight_owner.head) {
+		sai_uuid_list_t *ul = lws_container_of(p, sai_uuid_list_t,
+						       list);
+
+		if (ul->started && !ul->demand && ul->step_ended &&
+		    now - ul->step_ended < SAIS_STEP_ENDING_US)
+			return 1;
+	} lws_end_foreach_dll(p);
+
+	return 0;
+}
+
+/*
  * Look for any task on any event that needs building on platform_name, if found
  * the caller must take responsibility to free pss->a.ac
  */
@@ -934,6 +966,7 @@ sais_allocate_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 	const sai_task_t *task_template;
 	sai_uuid_list_t *ul;
 	sai_virt_vm_t *vm;
+	int continuing_only;
 	char gone;
 
 	if (sp->busy == SAIS_BUSY_ALL) {
@@ -978,17 +1011,21 @@ sais_allocate_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 	 * Look for a task for this platform, on any event that needs building
 	 */
 
+	continuing_only = sp->busy == SAIS_BUSY_NEW ||
+			  sais_plat_step_ending(sp);
+
 	task_template = sais_task_pending(vhd, pss, sp, platform_name,
 					  vm ? vm->event : NULL,
-					  sp->busy == SAIS_BUSY_NEW);
+					  continuing_only);
 	if (!task_template) {
 		lwsl_info("%s: %s: can't identify pending task\n",
 			    __func__, sp->name);
 		/*
 		 * a VM is for an event's real tasks, and nothing between them;
-		 * and a builder that refused a new task wants no idle one
+		 * and a builder that refused a new task, or has a step ending,
+		 * gets no idle one either
 		 */
-		if (vm || sp->busy)
+		if (vm || continuing_only)
 			return 1;
 		/*
 		 * Nothing real for this builder platform to do... it may

@@ -275,6 +275,7 @@ sais_hardware_step_started(struct vhd *vhd, sai_plat_t *sp,
 	ul->work_done		= 0;
 	ul->step		= step;
 	ul->step_started	= lws_now_usecs();
+	ul->step_ended		= 0;
 	ul->plan_wall		= plan->wall_us;
 
 	if (!hw)
@@ -329,6 +330,7 @@ sais_hardware_step_ended(struct vhd *vhd, sai_plat_t *sp, sai_uuid_list_t *ul)
 
 	ul->demand		= 0;
 	ul->step_started	= 0;
+	ul->step_ended		= lws_now_usecs();
 	ul->plan_wall		= 0;
 	ul->work		= 0;
 	ul->work_done		= 0;
