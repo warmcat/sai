@@ -37,6 +37,11 @@ typedef struct sai_virt_ops {
 #define SAIV_VM_STAY_TIMEOUT_US		(90 * LWS_US_PER_SEC)
 /* how often we check our VMs still exist, and retry failed spawns */
 #define SAIV_WATCH_INTERVAL_US		(15 * LWS_US_PER_SEC)
+/*
+ * A timer of ours firing this much later than it was due means our event loop
+ * was stopped, eg, the host was so short of memory it couldn't run us
+ */
+#define SAIV_STALL_US			(10 * LWS_US_PER_SEC)
 /* retry interval for a VM the hypervisor didn't confirm destroyed */
 #define SAIV_DESTROY_RETRY_US		(10 * LWS_US_PER_SEC)
 /*
@@ -130,6 +135,10 @@ struct sai_virt {
 	const sai_virt_ops_t	*ops;
 
 	lws_sorted_usec_list_t	sul_watch;
+	/* when sul_watch is due, 0 once a stall past it is noticed */
+	lws_usec_t		watch_due_us;
+	/* when we last noticed our event loop had been stalled, or 0 */
+	lws_usec_t		stalled_us;
 	/* when a platform held back by spawn_spread may have a slot */
 	lws_sorted_usec_list_t	sul_spawn;
 
@@ -201,6 +210,9 @@ saiv_vm_destroy_cb(lws_sorted_usec_list_t *sul);
 
 void
 saiv_watch_cb(lws_sorted_usec_list_t *sul);
+
+void
+saiv_watch_schedule(void);
 
 void
 saiv_try_spawn(void);

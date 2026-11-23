@@ -145,10 +145,71 @@ saiv_vm_destroy_cb(lws_sorted_usec_list_t *sul)
 	saiv_try_spawn();
 }
 
+/*
+ * Was our event loop stopped for a while, so our timers are only now firing,
+ * long after they were due?
+ *
+ * Anything that stops us, eg, the host being so short of memory that it can't
+ * run us, or a call into the hypervisor that doesn't come back, stops us
+ * answering our VMs' builders' /stay polls too.  The VMs themselves may have
+ * been fine all along, building and talking to sai-server, and when we run
+ * again every one of them looks as if it stopped polling: we once destroyed
+ * all seven running VMs within six seconds of getting going again, losing the
+ * tasks in them, for nothing that was their fault.
+ *
+ * sul_watch runs every 15s, so if it's overdue by much, we weren't running.
+ * Our timers fire in the order they were due, so the watch, due at most 15s
+ * after we stopped, is noticed overdue before the VMs' timeouts are, which
+ * are due at least the 70s or so left of their 90s after their last /stay.
+ * The watch itself asks the hypervisor about each VM, and may be what got
+ * stuck: then it's on time, but takes long, see saiv_watch_cb().
+ */
+
+static void
+saiv_stalled(lws_usec_t now, lws_usec_t for_us)
+{
+	lwsl_warn("%s: we were stopped for at least %ds: VMs get %ds from now "
+		  "to be heard from before they're given up on\n", __func__,
+		  (int)(for_us / LWS_US_PER_SEC),
+		  (int)(SAIV_VM_STAY_TIMEOUT_US / LWS_US_PER_SEC));
+
+	virt.stalled_us = now;
+}
+
+static void
+saiv_note_stall(lws_usec_t now)
+{
+	if (!virt.watch_due_us || now < virt.watch_due_us + SAIV_STALL_US)
+		return;
+
+	saiv_stalled(now, now - virt.watch_due_us);
+	/* until the watch is scheduled again */
+	virt.watch_due_us = 0;
+}
+
 void
 saiv_vm_timeout_cb(lws_sorted_usec_list_t *sul)
 {
 	saiv_vm_t *vm = lws_container_of(sul, saiv_vm_t, sul_timeout);
+	lws_usec_t now = lws_now_usecs();
+
+	saiv_note_stall(now);
+
+	/*
+	 * We haven't been listening for a whole /stay timeout since we were
+	 * stopped: its builder may have been polling the whole time.  It
+	 * gets that long from now, once: after that, the stall is long
+	 * enough ago that it doesn't get it again.
+	 */
+	if (virt.stalled_us &&
+	    now - virt.stalled_us < SAIV_VM_STAY_TIMEOUT_US) {
+		lwsl_notice("%s: %s: not heard from, but we weren't running to "
+			    "hear it, giving it %ds\n", __func__, vm->name,
+			    (int)(SAIV_VM_STAY_TIMEOUT_US / LWS_US_PER_SEC));
+		lws_sul_schedule(virt.context, 0, &vm->sul_timeout,
+				 saiv_vm_timeout_cb, SAIV_VM_STAY_TIMEOUT_US);
+		return;
+	}
 
 	lwsl_err("%s: VM %s timed out, purging\n", __func__, vm->name);
 
@@ -165,8 +226,20 @@ saiv_vm_timeout_cb(lws_sorted_usec_list_t *sul)
  */
 
 void
+saiv_watch_schedule(void)
+{
+	virt.watch_due_us = lws_now_usecs() + SAIV_WATCH_INTERVAL_US;
+	lws_sul_schedule(virt.context, 0, &virt.sul_watch, saiv_watch_cb,
+			 SAIV_WATCH_INTERVAL_US);
+}
+
+void
 saiv_watch_cb(lws_sorted_usec_list_t *sul)
 {
+	lws_usec_t start = lws_now_usecs(), now;
+
+	saiv_note_stall(start);
+
 	if (virt.ops && virt.ops->alive) {
 		lws_start_foreach_dll(struct lws_dll2 *, d, virt.plat_owner.head) {
 			saiv_plat_t *vp = lws_container_of(d, saiv_plat_t, list);
@@ -183,8 +256,12 @@ saiv_watch_cb(lws_sorted_usec_list_t *sul)
 
 	saiv_try_spawn();
 
-	lws_sul_schedule(virt.context, 0, &virt.sul_watch, saiv_watch_cb,
-			 SAIV_WATCH_INTERVAL_US);
+	/* if we were stuck in here, the VMs' timeouts are only firing now */
+	now = lws_now_usecs();
+	if (now - start >= SAIV_STALL_US)
+		saiv_stalled(now, now - start);
+
+	saiv_watch_schedule();
 }
 
 /*
