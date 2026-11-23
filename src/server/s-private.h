@@ -872,6 +872,10 @@ sais_builder_from_host(struct vhd *vhd, const char *host);
 void
 sais_builder_disconnected(struct vhd *vhd, struct lws *wsi);
 
+/* reset what the last sai-server left with builders, at startup */
+void
+sais_tasks_lost_to_restart(struct vhd *vhd);
+
 void
 sais_set_builder_power_state(struct vhd *vhd, const char *name, int up, int down);
 

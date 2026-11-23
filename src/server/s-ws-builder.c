@@ -616,32 +616,51 @@ sais_set_builder_power_state(struct vhd *vhd, const char *name, int up, int down
  * whose connection drops for reasons that have nothing to do with the task,
  * eg, a sai-server too busy to answer its pings, uses up the task's runs
  * without ever starting it.
+ *
+ * sai-server restarting loses every builder's connection at once, the same
+ * as each of them disconnecting, but the old server isn't there any more to
+ * see it: the new one does it at startup instead.  Again that has nothing to
+ * do with the task, so a run lost like that is marked lost=2: it isn't counted
+ * towards failing the task, nor does it end a run of lost=1 runs.
  */
+
+typedef enum {
+	SAIS_LOST_BUILDER_DISCONNECTED,
+	SAIS_LOST_SERVER_RESTARTED,
+} sais_lost_why_t;
 
 typedef struct {
 	lws_dll2_t		list;
 	char			uuid[65];
+	char			builder_name[96];
 	int			step;
 } sais_lost_task_t;
 
 static void
 sais_task_lost_by_builder(struct vhd *vhd, const char *task_uuid,
-			  const char *builder_name, int step)
+			  const char *builder_name, int step,
+			  sais_lost_why_t why)
 {
-	char esc[96], q[384], event_uuid[33];
+	char esc[96], q[384], event_uuid[33], what[160];
 	uint64_t started = 0;
 	sqlite3 *pdb = NULL;
 	int lost = 0;
 
+	if (why == SAIS_LOST_SERVER_RESTARTED)
+		lws_snprintf(what, sizeof(what), "sai-server restarted, losing "
+			     "its connection to builder %s,", builder_name);
+	else
+		lws_snprintf(what, sizeof(what), "builder %s disconnected",
+			     builder_name);
+
 	if (!step) {
-		lwsl_notice("%s: task %s was only offered to disconnected "
-			    "builder %s, offering it again\n", __func__,
-			    task_uuid, builder_name);
+		lwsl_notice("%s: task %s was only offered to builder %s, "
+			    "offering it again\n", __func__, task_uuid,
+			    builder_name);
 		sais_bind_task_to_builder(vhd, NULL, NULL, task_uuid);
 		sais_set_task_state(vhd, task_uuid, SAIES_WAITING, 0, 0);
-		sais_task_logf(vhd, task_uuid,
-			"builder %s disconnected before it took this task, "
-			"offering it again", builder_name);
+		sais_task_logf(vhd, task_uuid, "%s before it took this task, "
+			       "offering it again", what);
 		return;
 	}
 
@@ -651,14 +670,20 @@ sais_task_lost_by_builder(struct vhd *vhd, const char *task_uuid,
 	if (!sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
 				      vhd->sqlite3_path_lhs, event_uuid, 0,
 				      &pdb)) {
-		lws_snprintf(q, sizeof(q), "update tasks set lost=1 where "
+		lws_snprintf(q, sizeof(q), "update tasks set lost=%d where "
 			     "uuid='%s' and run=(select max(run) from tasks "
-			     "where uuid='%s')", esc, esc);
+			     "where uuid='%s')",
+			     why == SAIS_LOST_SERVER_RESTARTED ? 2 : 1,
+			     esc, esc);
 		if (sqlite3_exec(pdb, q, NULL, NULL, NULL) != SQLITE_OK)
 			lwsl_err("%s: unable to mark %s lost\n", __func__,
 				 task_uuid);
 
-		/* how many of the newest runs, in a row, were lost */
+		/*
+		 * How many of the newest runs, in a row, were lost to their
+		 * builder disconnecting: lost=2 runs, lost to a server
+		 * restart, are skipped over
+		 */
 		lws_snprintf(q, sizeof(q), "select count(*) from tasks where "
 			     "uuid='%s' and lost=1 and run > (select "
 			     "coalesce(max(run), -1) from tasks where "
@@ -672,16 +697,17 @@ sais_task_lost_by_builder(struct vhd *vhd, const char *task_uuid,
 		sai_event_db_close(&vhd->sqlite3_cache, &pdb);
 	}
 
-	if (lost >= SAIS_TASK_LOST_RUNS_FAIL) {
+	if (why == SAIS_LOST_BUILDER_DISCONNECTED &&
+	    lost >= SAIS_TASK_LOST_RUNS_FAIL) {
 		lwsl_notice("%s: failing task %s, its last %d runs were lost "
 			    "to disconnected builders\n", __func__, task_uuid,
 			    lost);
 		sais_task_logf(vhd, task_uuid,
-			"builder %s disconnected while this task was at step "
-			"%d, so its log stops there.  That's %d runs in a row "
-			"lost to a builder disconnecting, so it's not being "
-			"retried again: failing the task.  Rebuild it once the "
-			"builder is sorted out", builder_name, step, lost);
+			"%s while this task was at step %d, so its log stops "
+			"there.  That's %d runs in a row lost to a builder "
+			"disconnecting, so it's not being retried again: "
+			"failing the task.  Rebuild it once the builder is "
+			"sorted out", what, step, lost);
 
 		if (sais_set_task_state(vhd, task_uuid, SAIES_FAIL, 0,
 				started ? (uint64_t)lws_now_secs() - started : 0))
@@ -690,7 +716,7 @@ sais_task_lost_by_builder(struct vhd *vhd, const char *task_uuid,
 		return;
 	}
 
-	lwsl_notice("%s: resetting task %s from disconnected builder %s\n",
+	lwsl_notice("%s: resetting task %s lost with builder %s\n",
 		    __func__, task_uuid, builder_name);
 	sais_task_clear_build_and_logs(vhd, task_uuid, 0);
 
@@ -698,12 +724,126 @@ sais_task_lost_by_builder(struct vhd *vhd, const char *task_uuid,
 	 * Say so at the top of the retry's log: the reset above has already
 	 * moved us to a new run, so this lands there
 	 */
-	sais_task_logf(vhd, task_uuid,
-		"builder %s disconnected while this task was at step %d, so "
-		"the last run's log stops there; retrying the task from the "
-		"beginning (%d run%s in a row lost like this, giving up at "
-		"%d)", builder_name, step, lost, lost == 1 ? "" : "s",
-		SAIS_TASK_LOST_RUNS_FAIL);
+	if (why == SAIS_LOST_SERVER_RESTARTED)
+		sais_task_logf(vhd, task_uuid,
+			"%s while this task was at step %d, so the last run's "
+			"log stops there; retrying the task from the "
+			"beginning", what, step);
+	else
+		sais_task_logf(vhd, task_uuid,
+			"%s while this task was at step %d, so the last run's "
+			"log stops there; retrying the task from the "
+			"beginning (%d run%s in a row lost like this, giving "
+			"up at %d)", what, step, lost, lost == 1 ? "" : "s",
+			SAIS_TASK_LOST_RUNS_FAIL);
+}
+
+/*
+ * Reset every task the server thinks a builder has, in the recent events that
+ * are still going: builder_name NULL means any builder, at server startup.
+ *
+ * A task between two of its steps is lost with the builder too: the tree its
+ * next step builds on was in that builder's job dir, eg, a sai-virt VM that
+ * has been destroyed, and a builder coming back by the same name may not have
+ * it.
+ */
+
+static void
+sais_tasks_lost_with_builders(struct vhd *vhd, const char *builder_name,
+			      sais_lost_why_t why)
+{
+	struct lwsac *ac = NULL;
+	lws_dll2_owner_t o;
+	char q[320];
+	int n;
+
+	n = lws_struct_sq3_deserialize(vhd->server.pdb,
+		" and (state != 3 and state != 4 and state != 5 and state != 7)",
+		NULL, lsm_schema_sq3_map_event, &o, &ac, 0, 100);
+	if (n < 0 || !o.head) {
+		lwsac_free(&ac);
+		return;
+	}
+
+	lws_start_foreach_dll(struct lws_dll2 *, pe, o.head) {
+		sai_event_t *e = lws_container_of(pe, sai_event_t, list);
+		lws_dll2_owner_t lost;
+		struct lwsac *lac = NULL;
+		sqlite3 *pdb = NULL;
+		sqlite3_stmt *sm;
+
+		if (sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
+					     vhd->sqlite3_path_lhs, e->uuid, 0,
+					     &pdb))
+			continue;
+
+		/* Collect them first: dealing with each one writes to this db */
+
+		lws_dll2_owner_clear(&lost);
+		lws_snprintf(q, sizeof(q),
+			"SELECT uuid, build_step, builder_name FROM tasks "
+			"WHERE %s AND state IN (%d, %d, %d, %d) AND "
+			"run=(SELECT max(run) FROM tasks t2 WHERE "
+			"t2.uuid = tasks.uuid)",
+			builder_name ? "builder_name=?" : "builder_name != ''",
+			SAIES_WAITING, SAIES_PASSED_TO_BUILDER,
+			SAIES_BEING_BUILT, SAIES_STEP_SUCCESS);
+
+		if (sqlite3_prepare_v2(pdb, q, -1, &sm, NULL) == SQLITE_OK) {
+			if (builder_name)
+				sqlite3_bind_text(sm, 1, builder_name, -1,
+						  SQLITE_TRANSIENT);
+			while (sqlite3_step(sm) == SQLITE_ROW) {
+				const char *task_uuid = (const char *)
+						sqlite3_column_text(sm, 0);
+				const char *bn = (const char *)
+						sqlite3_column_text(sm, 2);
+				sais_lost_task_t *lt;
+
+				if (!task_uuid || !bn)
+					continue;
+
+				lt = lwsac_use_zero(&lac, sizeof(*lt), 512);
+				if (!lt)
+					break;
+
+				lws_strncpy(lt->uuid, task_uuid,
+					    sizeof(lt->uuid));
+				lws_strncpy(lt->builder_name, bn,
+					    sizeof(lt->builder_name));
+				lt->step = sqlite3_column_int(sm, 1);
+				lws_dll2_add_tail(&lt->list, &lost);
+			}
+			sqlite3_finalize(sm);
+		}
+		sai_event_db_close(&vhd->sqlite3_cache, &pdb);
+
+		lws_start_foreach_dll(struct lws_dll2 *, pl, lost.head) {
+			sais_lost_task_t *lt = lws_container_of(pl,
+						sais_lost_task_t, list);
+
+			sais_task_lost_by_builder(vhd, lt->uuid,
+						  lt->builder_name, lt->step,
+						  why);
+		} lws_end_foreach_dll(pl);
+
+		lwsac_free(&lac);
+	} lws_end_foreach_dll(pe);
+
+	lwsac_free(&ac);
+}
+
+/*
+ * Called at startup, before any builder can connect.  Builders stop whatever
+ * they were doing for us when they lose their connection to us, so anything
+ * the last sai-server left with a builder is gone, and only it would have
+ * cleaned up after it, had it still been there to see them disconnect.
+ */
+
+void
+sais_tasks_lost_to_restart(struct vhd *vhd)
+{
+	sais_tasks_lost_with_builders(vhd, NULL, SAIS_LOST_SERVER_RESTARTED);
 }
 
 /*
@@ -816,10 +956,7 @@ sais_conn_closed_log(struct vhd *vhd, struct pss *pss, struct lws *wsi)
 void
 sais_builder_disconnected(struct vhd *vhd, struct lws *wsi)
 {
-	struct lwsac *ac = NULL;
-	lws_dll2_owner_t o;
 	sai_plat_t *sp;
-	int n;
 
 	/*
 	 * A builder's websocket has closed. Find all platforms associated
@@ -831,92 +968,11 @@ sais_builder_disconnected(struct vhd *vhd, struct lws *wsi)
 		sp = lws_container_of(p, sai_plat_t, sai_plat_list);
 
 		if (sp->wsi == wsi) {
-			char q[256];
-
 			lwsl_notice("%s: Builder '%s' disconnected\n", __func__,
 				    sp->name);
 
-			/*
-			 * Check all active events for tasks that were running
-			 * on this builder, and reset them
-			 */
-
-			n = lws_struct_sq3_deserialize(vhd->server.pdb,
-				" and (state != 3 and state != 4 and state != 5 and state != 7)",
-				NULL, lsm_schema_sq3_map_event, &o, &ac, 0, 100);
-			if (n >= 0 && o.head) {
-				lws_start_foreach_dll(struct lws_dll2 *, pe, o.head) {
-					sai_event_t *e = lws_container_of(pe, sai_event_t, list);
-					sqlite3 *pdb = NULL;
-
-					if (!sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
-							      vhd->sqlite3_path_lhs, e->uuid, 0, &pdb)) {
-						lws_dll2_owner_t lost;
-						struct lwsac *lac = NULL;
-						sqlite3_stmt *sm;
-
-						/*
-						 * Collect them first: dealing with each one
-						 * writes to this db
-						 */
-
-						/*
-						 * A task between two of its steps is lost
-						 * with the builder too: the tree its next
-						 * step builds on was in that builder's job
-						 * dir, eg, a sai-virt VM that has been
-						 * destroyed, and a builder coming back by
-						 * the same name may not have it.
-						 */
-
-						lws_dll2_owner_clear(&lost);
-						lws_snprintf(q, sizeof(q),
-							"SELECT uuid, build_step FROM tasks WHERE "
-							"builder_name=? AND state IN (%d, %d, %d, %d) "
-							"AND run=(SELECT max(run) FROM tasks t2 WHERE t2.uuid = tasks.uuid)",
-							SAIES_WAITING,
-							SAIES_PASSED_TO_BUILDER,
-							SAIES_BEING_BUILT,
-							SAIES_STEP_SUCCESS);
-
-						if (sqlite3_prepare_v2(pdb, q, -1, &sm, NULL) == SQLITE_OK) {
-							sqlite3_bind_text(sm, 1, sp->name, -1, SQLITE_TRANSIENT);
-							while (sqlite3_step(sm) == SQLITE_ROW) {
-								const char *task_uuid = (const char *)
-									sqlite3_column_text(sm, 0);
-								sais_lost_task_t *lt;
-
-								if (!task_uuid)
-									continue;
-
-								lt = lwsac_use_zero(&lac, sizeof(*lt), 512);
-								if (!lt)
-									break;
-
-								lws_strncpy(lt->uuid, task_uuid,
-									    sizeof(lt->uuid));
-								lt->step = sqlite3_column_int(sm, 1);
-								lws_dll2_add_tail(&lt->list, &lost);
-							}
-							sqlite3_finalize(sm);
-						}
-						sai_event_db_close(&vhd->sqlite3_cache, &pdb);
-
-						lws_start_foreach_dll(struct lws_dll2 *, pl,
-								      lost.head) {
-							sais_lost_task_t *lt = lws_container_of(pl,
-									sais_lost_task_t, list);
-
-							sais_task_lost_by_builder(vhd, lt->uuid,
-									sp->name, lt->step);
-						} lws_end_foreach_dll(pl);
-
-						lwsac_free(&lac);
-					}
-				} lws_end_foreach_dll(pe);
-
-				lwsac_free(&ac);
-			}
+			sais_tasks_lost_with_builders(vhd, sp->name,
+					SAIS_LOST_BUILDER_DISCONNECTED);
 
 			/* ... and any idle tasks it had */
 			sais_idle_builder_gone(vhd, sp);

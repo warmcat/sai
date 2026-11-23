@@ -620,6 +620,13 @@ s_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 
 		sais_link_vhost = vhd->vhost;
 
+		/*
+		 * No builder can have connected to us yet: what the server
+		 * before us left with its builders, they stopped when they
+		 * lost it
+		 */
+		sais_tasks_lost_to_restart(vhd);
+
 		lws_sul_schedule(vhd->context, 0, &vhd->sul_central,
 				 sais_central_cb, 500 * LWS_US_PER_MS);
 
