@@ -29,6 +29,7 @@ if (VIRT_OK)
 		${VIRT_BACKEND_SRCS}
 		v-http-api.c
 		v-token.c
+		v-mem.c
 		v-mac.c
 		v-conf.c
 		../common/c-utils.c

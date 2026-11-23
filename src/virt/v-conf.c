@@ -162,6 +162,7 @@ static const char * const paths_global[] = {
 	"state_dir",
 	"vz_helper",
 	"spawn_spread",
+	"mem_reserve_mb",
 };
 
 enum {
@@ -173,6 +174,7 @@ enum {
 	VJG_STATE_DIR,
 	VJG_VZ_HELPER,
 	VJG_SPAWN_SPREAD,
+	VJG_MEM_RESERVE_MB,
 };
 
 static signed char
@@ -227,6 +229,12 @@ saiv_conf_global_cb(struct lejp_ctx *ctx, char reason)
 			v->spawn_spread_s = atoi(ctx->buf);
 			if (v->spawn_spread_s < 0)
 				v->spawn_spread_s = 0;
+			break;
+
+		case VJG_MEM_RESERVE_MB:
+			v->mem_reserve_mb = atoi(ctx->buf);
+			if (v->mem_reserve_mb < 0)
+				v->mem_reserve_mb = 0;
 			break;
 		}
 	}

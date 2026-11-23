@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <libvirt/libvirt.h>
 #include <libvirt/virterror.h>
 
@@ -447,6 +448,14 @@ ops_libvirt_spawn(struct sai_virt *virt, struct saiv_vm *vm)
 		goto bail;
 	}
 
+	/* what each VM of it is given, if that was changed, see v-mem.c */
+	{
+		unsigned long kib = virDomainGetMaxMemory(dom);
+
+		if (kib)
+			vm->plat->ram_kib = kib;
+	}
+
 	xml = virDomainGetXMLDesc(dom, 0);
 	virDomainFree(dom);
 
@@ -813,6 +822,63 @@ ops_libvirt_has_addr(struct sai_virt *virt, struct saiv_vm *vm, const char *ip)
 	return found;
 }
 
+/* the RAM the basis domain is given, so every VM spawned from it */
+
+static uint64_t
+ops_libvirt_plat_ram_kib(struct sai_virt *virt, saiv_plat_t *vp)
+{
+	unsigned long kib;
+	virDomainPtr dom;
+	virConnectPtr c;
+
+	c = saiv_libvirt_conn();
+	if (!c)
+		return 0;
+
+	dom = virDomainLookupByName(c, vp->name);
+	if (!dom)
+		return 0;
+
+	kib = virDomainGetMaxMemory(dom);
+	virDomainFree(dom);
+
+	return kib;
+}
+
+#if defined(__linux__)
+/*
+ * What the VM takes of the host's RAM, without asking libvirt: its qemu's
+ * resident anonymous and shared memory, where the guest's RAM is, whichever
+ * way the domain has it backed; and the pages its overlay in /dev/shm has.
+ */
+
+static void
+ops_libvirt_vm_mem(struct sai_virt *virt, saiv_vm_t *vm, uint64_t *ram_kib,
+		   uint64_t *disk_kib)
+{
+	static const char * const keys[] = { "RssAnon", "RssShmem" };
+	char path[128];
+	uint64_t v[2];
+	struct stat st;
+	int pid;
+
+	*ram_kib	= 0;
+	*disk_kib	= 0;
+
+	pid = saiv_libvirt_qemu_pid(vm->name);
+	if (pid > 0) {
+		lws_snprintf(path, sizeof(path), "/proc/%d/status", pid);
+		if (!saiv_proc_kib(path, keys, v, 2))
+			*ram_kib = v[0] + v[1];
+	}
+
+	lws_snprintf(path, sizeof(path), "/dev/shm/%s.qcow2", vm->name);
+	if (!stat(path, &st))
+		/* 512-byte blocks */
+		*disk_kib = (uint64_t)st.st_blocks / 2;
+}
+#endif
+
 const sai_virt_ops_t ops_libvirt = {
 	.name = "libvirt",
 	.init = ops_libvirt_init,
@@ -820,4 +886,8 @@ const sai_virt_ops_t ops_libvirt = {
 	.destroy = ops_libvirt_destroy,
 	.alive = ops_libvirt_alive,
 	.has_addr = ops_libvirt_has_addr,
+	.plat_ram_kib = ops_libvirt_plat_ram_kib,
+#if defined(__linux__)
+	.vm_mem = ops_libvirt_vm_mem,
+#endif
 };

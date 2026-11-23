@@ -19,6 +19,8 @@ struct sai_virt;
 
 struct saiv_vm;
 
+struct saiv_plat;
+
 typedef struct sai_virt_ops {
 	const char *name;
 	int (*init)(struct sai_virt *virt);
@@ -29,6 +31,20 @@ typedef struct sai_virt_ops {
 	/* 1 = the VM has address ip, 0 = it doesn't, -1 = can't tell */
 	int (*has_addr)(struct sai_virt *virt, struct saiv_vm *vm,
 			const char *ip);
+	/*
+	 * Optional, see v-mem.c.  The RAM in KiB each VM spawned for the
+	 * platform is given, or 0 if we can't tell.
+	 */
+	uint64_t (*plat_ram_kib)(struct sai_virt *virt, struct saiv_plat *vp);
+	/*
+	 * Optional, see v-mem.c.  What the VM takes of the host's RAM now, in
+	 * KiB: of the RAM it was given, what it has touched, and its disk, if
+	 * that's held in RAM.  0 for what can't be told.  It's asked for
+	 * every VM each time we think about spawning one, so it mustn't wait
+	 * on anything, eg, the hypervisor.
+	 */
+	void (*vm_mem)(struct sai_virt *virt, struct saiv_vm *vm,
+		       uint64_t *ram_kib, uint64_t *disk_kib);
 } sai_virt_ops_t;
 
 /* a VM that never contacts us at all is given up on after this */
@@ -98,6 +114,17 @@ typedef struct saiv_plat {
 	int			left_empty;
 	lws_usec_t		hold_until_us;
 
+	/*
+	 * The RAM each of its VMs is given, 0 until we know; and the most
+	 * disk held in RAM we've seen one of its VMs use, and what of that
+	 * is kept in state_dir, see v-mem.c
+	 */
+	uint64_t		ram_kib;
+	uint64_t		disk_peak_kib;
+	uint64_t		disk_peak_saved_kib;
+	/* we said we're not spawning for it until there's the memory */
+	char			mem_held;
+
 	lws_dll2_owner_t	vm_owner;
 } saiv_plat_t;
 
@@ -146,6 +173,8 @@ struct sai_virt {
 	int			max_vms;
 	/* "spawn_spread" in the conf, see saiv_try_spawn() */
 	int			spawn_spread_s;
+	/* "mem_reserve_mb" in the conf, 0 for the default, see v-mem.c */
+	int			mem_reserve_mb;
 
 	const char		*bind;		/* iface or address builders reach us on */
 	const char		*perms;		/* user:group */
@@ -229,6 +258,21 @@ saiv_vm_name_is_ours(struct sai_virt *virt, const char *name, int *idx);
 int
 saiv_vm_adopt(struct sai_virt *virt, saiv_plat_t *vp, const char *name,
 	      int idx);
+
+/* v-mem.c */
+
+int
+saiv_proc_kib(const char *path, const char * const *keys, uint64_t *vals,
+	      int count);
+
+void
+saiv_mem_load(void);
+
+void
+saiv_mem_sample(saiv_vm_t *vm);
+
+int
+saiv_mem_fits(saiv_plat_t *vp);
 
 /* v-mac.c */
 

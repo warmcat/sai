@@ -116,6 +116,9 @@ int main(int argc, const char **argv)
 		return 1;
 	}
 
+	/* what we learned before of how much memory the VMs take */
+	saiv_mem_load();
+
 	/*
 	 * After the platforms and our state_dir are known, so it can
 	 * recognize VMs left over from a previous run.  If the hypervisor

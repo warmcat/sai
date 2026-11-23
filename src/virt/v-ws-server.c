@@ -41,6 +41,9 @@ saiv_vm_reap(saiv_vm_t *vm, const char *why)
 {
 	lwsl_notice("%s: %s: %s\n", __func__, vm->name, why);
 
+	/* its overlay is at its biggest now, see v-mem.c */
+	saiv_mem_sample(vm);
+
 	if (virt.ops && virt.ops->destroy(&virt, vm)) {
 		lwsl_err("%s: %s not confirmed destroyed, retrying in %ds\n",
 			 __func__, vm->name,
@@ -250,6 +253,8 @@ saiv_watch_cb(lws_sorted_usec_list_t *sul)
 
 				if (!virt.ops->alive(&virt, vm))
 					saiv_vm_reap(vm, "domain is gone or stuck");
+				else
+					saiv_mem_sample(vm);
 			} lws_end_foreach_dll_safe(v, v1);
 		} lws_end_foreach_dll(d);
 	}
@@ -604,6 +609,15 @@ saiv_try_spawn(void)
 						 saiv_spawn_cb, next - now);
 			break;
 		}
+
+		/*
+		 * A slot isn't enough: the host must have the memory for it,
+		 * as well as for what the VMs it has will still take, see
+		 * v-mem.c.  It keeps its turn: the next of our VMs to go, or
+		 * the watch, tries again.
+		 */
+		if (!saiv_mem_fits(winner))
+			break;
 
 		lwsl_notice("%s: Picked platform %s (%d VMs of its own, %d of "
 			    "%d slots taken)\n", __func__, winner->name,
