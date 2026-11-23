@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <libvirt/libvirt.h>
@@ -115,6 +116,85 @@ saiv_libvirt_no_domain(void)
 
 	return e && e->code == VIR_ERR_NO_DOMAIN;
 }
+
+#if defined(__linux__)
+/*
+ * The pid of a running domain's qemu, from where libvirt's qemu driver keeps
+ * it, or -1.  The process must still be a qemu, so a pid file left from a
+ * domain that's gone, its pid since reused, isn't taken for it.
+ */
+
+static int
+saiv_libvirt_qemu_pid(const char *name)
+{
+	char path[128], buf[24];
+	long pid;
+	ssize_t n;
+	char *e;
+	int fd;
+
+	lws_snprintf(path, sizeof(path), "/run/libvirt/qemu/%s.pid", name);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return -1;
+	buf[n] = '\0';
+
+	pid = strtol(buf, &e, 10);
+	if (e == buf || (*e && *e != '\n') || pid <= 1 || pid > 0x3fffffff)
+		return -1;
+
+	lws_snprintf(path, sizeof(path), "/proc/%ld/comm", pid);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n < 4 || strncmp(buf, "qemu", 4))
+		return -1;
+
+	return (int)pid;
+}
+
+/*
+ * When the host runs out of memory, the kernel kills the process with the
+ * highest oom_score: roughly the thousandths of the RAM it uses, plus its
+ * oom_score_adj.  Without this, that's the biggest, which on a virt host is
+ * a VM: an 8GB static builder VM sharing the host was the one killed, and
+ * stayed down until somebody noticed.  Our VMs are the ones whose loss costs
+ * least: sai-server retries what was in one, and we spawn another.  So their
+ * qemus are made the first choice, ahead of the host's own processes and
+ * other VMs, whatever their size.
+ */
+
+#define SAIV_VM_OOM_SCORE_ADJ		"500"
+
+static void
+saiv_libvirt_oom_first(const char *name)
+{
+	char path[64];
+	int pid, fd;
+
+	pid = saiv_libvirt_qemu_pid(name);
+	if (pid < 0) {
+		lwsl_warn("%s: no qemu pid for %s, can't make it first for "
+			  "the OOM killer\n", __func__, name);
+		return;
+	}
+
+	lws_snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", pid);
+	fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0 || write(fd, SAIV_VM_OOM_SCORE_ADJ,
+			    strlen(SAIV_VM_OOM_SCORE_ADJ)) < 0)
+		lwsl_warn("%s: unable to set %s: errno %d\n", __func__, path,
+			  errno);
+	if (fd >= 0)
+		close(fd);
+}
+#endif
 
 static void
 saiv_libvirt_delete_overlay(virConnectPtr c, const char *vm_name)
@@ -226,6 +306,10 @@ ops_libvirt_init(struct sai_virt *virt)
 		if (virDomainGetState(doms[i], &state, &reason, 0) == 0 &&
 		    state == VIR_DOMAIN_RUNNING &&
 		    !saiv_vm_adopt(virt, vp, name, idx)) {
+#if defined(__linux__)
+			/* a sai-virt from before this may have spawned it */
+			saiv_libvirt_oom_first(name);
+#endif
 			virDomainFree(doms[i]);
 			continue;
 		}
@@ -425,6 +509,9 @@ ops_libvirt_spawn(struct sai_virt *virt, struct saiv_vm *vm)
 
 	virDomainFree(dom);
 	lwsl_notice("Successfully spawned ephemeral VM %s\n", vm->name);
+#if defined(__linux__)
+	saiv_libvirt_oom_first(vm->name);
+#endif
 
 	return 0;
 

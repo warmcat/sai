@@ -360,6 +360,8 @@ The VM is destroyed, and its overlay deleted, when its builder asks for `/auto-p
 
 Since the overlays are on `/dev/shm`, everything the VMs write to disk is held in the virt host's RAM until the VM is destroyed.  `/dev/shm` is normally limited to half the RAM, and that's shared by all the running VMs, along with the RAM given to the VMs themselves, so size `max_vms`, the basis VM's memory and `overlay_size` together for what the host has.
 
+If the host runs out of memory anyway, the kernel kills a process to get some back, usually the biggest, which on a virt host is a VM: perhaps one that isn't `sai-virt`'s, eg, a static builder sharing the host, which then stays down until somebody notices.  So on Linux, `sai-virt` sets the `oom_score_adj` of each of its VMs' qemu to 500, making them the kernel's first choice, ahead of the host's own processes and its other VMs.  A VM of `sai-virt`'s costs least to lose: `sai-virt` notices it's gone within 15s and destroys what's left of it, and `sai-server` retries the task that was in it.
+
 ## 5. One event to a VM
 
 What an event builds in a VM is whatever was pushed.  A VM may build as many tasks as it likes from one event, and none from any other, so nothing an event's build leaves behind in a VM can reach another event's.
