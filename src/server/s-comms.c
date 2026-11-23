@@ -649,6 +649,7 @@ s_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 			sais_link_vhost = NULL;
 		lws_sul_cancel(&vhd->sul_event_db_limit);
 		lws_sul_cancel(&vhd->sul_occupation);
+		sais_occupation_destroy(vhd);
 		lws_sul_cancel(&vhd->sul_list_builders);
 		lws_sul_cancel(&vhd->sul_pending_plats);
 		sais_problems_destroy(vhd);

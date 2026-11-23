@@ -540,6 +540,7 @@ struct vhd {
 	lws_sorted_usec_list_t	sul_list_builders; /* see sais_list_builders() */
 	lws_sorted_usec_list_t	sul_pending_plats; /* see sais_platforms_with_tasks_pending() */
 	lws_sorted_usec_list_t	sul_occupation; /* see s-occupation.c */
+	lws_dll2_owner_t	next_owner; /* sais_next_t, s-occupation.c */
 	lws_sorted_usec_list_t	sul_gc_events; /* incremental GC of deleted events */
 	char			gc_events_cursor[33]; /* last deleted event GC'd */
 	lws_sorted_usec_list_t	sul_event_db_limit; /* see s-event-db-limit.c */
@@ -1128,6 +1129,17 @@ uint64_t
 sais_occupation_until(void);
 void
 sais_occupation_cb(lws_sorted_usec_list_t *sul);
+void
+sais_occupation_next_held(struct vhd *vhd, const char *task_uuid, int step);
+void
+sais_occupation_next_offered(struct vhd *vhd, const char *task_uuid, int step);
+void
+sais_occupation_next_refused(struct vhd *vhd, const char *task_uuid, int step,
+			     int reason);
+void
+sais_occupation_next_forget(struct vhd *vhd, const char *task_uuid);
+void
+sais_occupation_destroy(struct vhd *vhd);
 
 sai_db_result_t
 sais_task_clear_build_and_logs(struct vhd *vhd, const char *task_uuid, int from_rejection);

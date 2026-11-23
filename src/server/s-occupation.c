@@ -37,6 +37,13 @@
  * than as the finished step overrunning.  A paused task is left alone, it is
  * waiting for someone to resume or cancel it.
  *
+ * Why a task between steps didn't take its next step is told apart in the log:
+ * its builder refusing it, the planner holding it back for the load on its
+ * machine to fall, or it never being offered at all, eg, its builder marked
+ * busy.  What happened to the next step's offers is kept for that, in memory
+ * only, from the first time it's held, offered or refused until the task
+ * moves on from between steps.
+ *
  * A run that was replaced by a newer one, eg, retried after its builder
  * disconnected, has ended too, and is marked cancelled when that happens.
  * Older servers left such runs looking like they were still going, so the
@@ -58,6 +65,194 @@ typedef struct {
 	int			step;
 	int			state;
 } sais_overdue_t;
+
+/* what became of the offers of a task's next step, while it's between steps */
+
+typedef struct {
+	lws_dll2_t		list;
+	char			uuid[65];
+	int			step;		/* 1-based, the step it's to take */
+	unsigned int		held, offered, refused;
+	time_t			last_held, last_offered, last_refused;
+	int			refused_reason;
+} sais_next_t;
+
+static sais_next_t *
+sais_occupation_next(struct vhd *vhd, const char *task_uuid, int step,
+		     int create)
+{
+	sais_next_t *n;
+
+	lws_start_foreach_dll(struct lws_dll2 *, p, vhd->next_owner.head) {
+		n = lws_container_of(p, sais_next_t, list);
+
+		if (!strcmp(n->uuid, task_uuid)) {
+			if (create && n->step != step) {
+				/* a different step: what went before is moot */
+				n->step		= step;
+				n->held		= 0;
+				n->offered	= 0;
+				n->refused	= 0;
+			}
+			return n;
+		}
+	} lws_end_foreach_dll(p);
+
+	if (!create)
+		return NULL;
+
+	n = malloc(sizeof(*n));
+	if (!n)
+		return NULL;
+	memset(n, 0, sizeof(*n));
+	lws_strncpy(n->uuid, task_uuid, sizeof(n->uuid));
+	n->step = step;
+	lws_dll2_add_tail(&n->list, &vhd->next_owner);
+
+	return n;
+}
+
+void
+sais_occupation_next_held(struct vhd *vhd, const char *task_uuid, int step)
+{
+	sais_next_t *n = sais_occupation_next(vhd, task_uuid, step, 1);
+
+	if (n) {
+		n->held++;
+		n->last_held = (time_t)lws_now_secs();
+	}
+}
+
+void
+sais_occupation_next_offered(struct vhd *vhd, const char *task_uuid, int step)
+{
+	sais_next_t *n = sais_occupation_next(vhd, task_uuid, step, 1);
+
+	if (n) {
+		n->offered++;
+		n->last_offered = (time_t)lws_now_secs();
+	}
+}
+
+void
+sais_occupation_next_refused(struct vhd *vhd, const char *task_uuid, int step,
+			     int reason)
+{
+	sais_next_t *n = sais_occupation_next(vhd, task_uuid, step, 1);
+
+	if (n) {
+		n->refused++;
+		n->last_refused = (time_t)lws_now_secs();
+		n->refused_reason = reason;
+	}
+}
+
+/* it took its next step, or is over: either way, not between steps now */
+
+void
+sais_occupation_next_forget(struct vhd *vhd, const char *task_uuid)
+{
+	sais_next_t *n = sais_occupation_next(vhd, task_uuid, 0, 0);
+
+	if (n) {
+		lws_dll2_remove(&n->list);
+		free(n);
+	}
+}
+
+void
+sais_occupation_destroy(struct vhd *vhd)
+{
+	lws_start_foreach_dll_safe(struct lws_dll2 *, p, p1,
+				   vhd->next_owner.head) {
+		sais_next_t *n = lws_container_of(p, sais_next_t, list);
+
+		lws_dll2_remove(&n->list);
+		free(n);
+	} lws_end_foreach_dll_safe(p, p1);
+}
+
+static void
+sais_occupation_date(char *buf, size_t len, time_t t)
+{
+	if (lws_http_date_render_from_unix(buf, len, &t))
+		lws_strncpy(buf, "?", len);
+}
+
+/*
+ * Why the task's next step wasn't taken, as far as we know: what became of
+ * its offers, and how its builder stands with us now
+ */
+
+static void
+sais_occupation_why_next(struct vhd *vhd, const char *task_uuid,
+			 const char *builder_name, int step, char *buf,
+			 size_t len)
+{
+	sais_next_t *n = sais_occupation_next(vhd, task_uuid, step, 0);
+	char d1[40], d2[40], *p = buf, *end = buf + len;
+	sai_plat_t *sp;
+
+	buf[0] = '\0';
+
+	if (n && n->step != step)
+		n = NULL;
+
+	if (n && n->refused) {
+		sais_occupation_date(d1, sizeof(d1), n->last_refused);
+		p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			"its builder was offered it %u times and refused it "
+			"%u times, the last at %s, for %s", n->offered,
+			n->refused, d1,
+			n->refused_reason == SAI_TASK_REASON_RESOURCES ?
+				"lack of resources" : "being busy");
+		if (n->held) {
+			sais_occupation_date(d2, sizeof(d2), n->last_held);
+			p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+				"; the planner held it back %u times, the "
+				"last at %s", n->held, d2);
+		}
+	} else if (n && n->held) {
+		sais_occupation_date(d1, sizeof(d1), n->last_held);
+		p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			"the planner held it back for the load on its machine "
+			"to fall %u times, the last at %s, ", n->held, d1);
+		if (n->offered) {
+			sais_occupation_date(d2, sizeof(d2), n->last_offered);
+			p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+				"and its builder was offered it %u times "
+				"without refusing it, the last at %s",
+				n->offered, d2);
+		} else
+			p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+				"and its builder was never offered it");
+	} else if (n && n->offered) {
+		sais_occupation_date(d1, sizeof(d1), n->last_offered);
+		p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			"its builder was offered it %u times without refusing "
+			"it, the last at %s", n->offered, d1);
+	} else
+		p += lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			"its builder was never offered it");
+
+	/* and what's keeping anything from being offered to it now */
+
+	sp = builder_name[0] ? sais_builder_from_uuid(vhd, builder_name) : NULL;
+	if (!sp || !sp->wsi)
+		lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			     "; the builder isn't connected");
+	else if (sp->powering_down)
+		lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			     "; the builder is powering down");
+	else if (sp->busy == SAIS_BUSY_ALL)
+		lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			     "; the builder refused a step and hasn't said "
+			     "it has room since");
+	else if (sp->busy == SAIS_BUSY_NEW)
+		lws_snprintf(p, lws_ptr_diff_size_t(end, p),
+			     "; the builder refused a new task, and hasn't "
+			     "said it has room since");
+}
 
 uint64_t
 sais_occupation_until(void)
@@ -156,7 +351,7 @@ sais_occupation_cb(lws_sorted_usec_list_t *sul)
 
 	lws_start_foreach_dll_safe(struct lws_dll2 *, p, p1, overdue.head) {
 		sais_overdue_t *od = lws_container_of(p, sais_overdue_t, list);
-		char taken[40], until[40], now[40];
+		char taken[40], until[40], now[40], why[512];
 		time_t t;
 
 		/*
@@ -178,21 +373,27 @@ sais_occupation_cb(lws_sorted_usec_list_t *sul)
 
 		/*
 		 * Between steps, the step it took finished; it's the next one
-		 * its builder has been refusing all this time, which is what
-		 * to say, not that the finished step overran
+		 * that hasn't been taken all this time, which is what to say,
+		 * and why, not that the finished step overran
 		 */
 		if (od->state == SAIES_STEP_SUCCESS) {
+			sais_occupation_why_next(vhd, od->uuid,
+						 od->builder_name,
+						 od->step + 1, why,
+						 sizeof(why));
+
 			lwsl_notice("%s: task %s between steps %d and %d on %s "
 				    "overran its job dir occupation (taken %s, "
-				    "until %s, now %s), failing it\n", __func__,
-				    od->uuid, od->step, od->step + 1,
-				    od->builder_name, taken, until, now);
+				    "until %s, now %s): %s, failing it\n",
+				    __func__, od->uuid, od->step, od->step + 1,
+				    od->builder_name, taken, until, now, why);
 
+			sais_task_logf(vhd, od->uuid, "step %d wasn't taken: %s",
+				       od->step + 1, why);
 			sais_task_logf(vhd, od->uuid,
 				"builder %s took step %d at %s, which gave it "
 				"this task's job dir until %s; at %s it has not "
-				"taken step %d, refusing it each time it was "
-				"offered: failing the task, and having the "
+				"taken step %d: failing the task, and having the "
 				"builder erase the job dir",
 				od->builder_name[0] ? od->builder_name : "(none)",
 				od->step, taken, until, now, od->step + 1);

@@ -312,6 +312,10 @@ sais_set_task_state(struct vhd *vhd, const char *task_uuid,
 		goto bail;
 	}
 
+	/* it took its next step, or isn't between steps any more */
+	if (state != SAIES_STEP_SUCCESS)
+		sais_occupation_next_forget(vhd, task_uuid);
+
 	/*
 	 * We tell interested parties about logs separately.  So there's only
 	 * something to tell about change to task state if he literally changed

@@ -1390,6 +1390,10 @@ sais_create_and_offer_task_step(struct vhd *vhd, const char *task_uuid)
 		 */
 		if (inflight)
 			sais_inflight_entry_destroy(ul);
+		/* between steps, a hold the log may need to explain later */
+		if (build_step)
+			sais_occupation_next_held(vhd, task_uuid,
+						  build_step + 1);
 		ret = 1;
 		goto bail;
 	}
@@ -1510,6 +1514,10 @@ sais_create_and_offer_task_step(struct vhd *vhd, const char *task_uuid)
 	if (sais_is_task_inflight(vhd, NULL, temp_task->uuid, &ul))
 		sais_hardware_step_started(vhd, sp, ul, build_step + 1,
 					   &plan);
+
+	if (build_step)
+		sais_occupation_next_offered(vhd, temp_task->uuid,
+					     build_step + 1);
 
 	/*
 	 * Offer this task step to the builder

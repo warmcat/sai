@@ -1182,6 +1182,9 @@ sais_process_rej(struct vhd *vhd, struct pss *pss,
 			 */
 			sais_set_task_state(vhd, rej->task_uuid,
 					    SAIES_STEP_SUCCESS, 0, 0);
+			sais_occupation_next_refused(vhd, rej->task_uuid,
+						     build_step + 1,
+						     rej->reason);
 		} else {
 			sais_bind_task_to_builder(vhd, NULL, NULL,
 						  rej->task_uuid);
