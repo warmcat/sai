@@ -837,7 +837,9 @@ saib_idletask_yielding_res(uint64_t *ram_kib, uint64_t *disk_kib)
 
 /*
  * Refusing an offer makes the server mark us busy, and it only offers us work
- * again when we reintroduce ourselves, which we do when one of our tasks ends.
+ * again when we reintroduce ourselves, which we do when one of our tasks ends;
+ * if it was a new task we refused, it still offers the next steps of the tasks
+ * we started meanwhile, since we refused it to keep their slots for them.
  * When we refuse for lack of resources, nothing we are running may be about
  * to end, eg, we're running nothing and waiting for old job dirs to be
  * deleted: so then reintroduce ourselves after a while anyway, to be offered

@@ -1188,7 +1188,12 @@ sais_process_rej(struct vhd *vhd, struct pss *pss,
 			sais_set_task_state(vhd, rej->task_uuid,
 					    SAIES_WAITING, 0, 0);
 		}
-		sais_plat_busy(sp, 1);
+		/*
+		 * A new task refused leaves the next steps of those it started
+		 * to be offered, it's keeping their slots for them.  Not
+		 * knowing which it was is taken as a step refused.
+		 */
+		sais_plat_busy(sp, build_step ? SAIS_BUSY_ALL : SAIS_BUSY_NEW);
 		break;
 
 	case SAI_TASK_REASON_IDLE_DECLINED:

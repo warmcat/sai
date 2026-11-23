@@ -1154,6 +1154,27 @@ sais_power_rx(struct vhd *vhd, struct pss *pss, uint8_t *buf,
 void
 sais_plat_find_jobs_cb(lws_sorted_usec_list_t *sul);
 
+/*
+ * sp->busy, what the builder's last refusal of an offer means we may offer it
+ * until it reintroduces itself, which it does when one of its steps ends.
+ *
+ * A refused new task leaves it able to take the next steps of the tasks it
+ * started: it refused the new one to keep their slots for them.  Those steps
+ * may be held back by the planner and offered again later, when a step on the
+ * machine ends, see s-task.c.  If the busy stopped that, a builder with
+ * nothing running would never reintroduce itself, and the task would wait for
+ * its job dir occupation to run out, then fail.
+ *
+ * A refused step of a task it started gets nothing more offered, or the step
+ * would be offered again each time the refusal took its load off the machine.
+ */
+
+enum {
+	SAIS_BUSY_NO,
+	SAIS_BUSY_NEW,	/* refused a new task: its started tasks' steps go on */
+	SAIS_BUSY_ALL,	/* refused a step of a task it started: nothing */
+};
+
 void
 sais_plat_busy(sai_plat_t *sp, char set);
 

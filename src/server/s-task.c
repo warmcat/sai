@@ -459,10 +459,13 @@ bail:
  * A builder that isn't in a VM sai-virt told us of is never given an
  * untrusted event's tasks: it outlives the event, and whatever the event
  * leaves behind on it, the next event it builds would get.
+ *
+ * continuing_only is set when the builder refused a new task: only a task it
+ * already started may be found for it then.
  */
 static const sai_task_t *
 sais_task_pending(struct vhd *vhd, struct pss *pss, sai_plat_t *cb,
-		  const char *platform, const char *only)
+		  const char *platform, const char *only, int continuing_only)
 {
 	char esc_plat[96], esc_bname[128], pf[512];
 	struct lwsac *ac = NULL;
@@ -565,6 +568,9 @@ sais_task_pending(struct vhd *vhd, struct pss *pss, sai_plat_t *cb,
 
 		sai_event_db_close(&vhd->sqlite3_cache, &pdb);
 	} lws_end_foreach_dll(p);
+
+	if (continuing_only)
+		goto bail;
 
 	/* what the plan says should go next on this platform */
 
@@ -930,7 +936,7 @@ sais_allocate_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 	sai_virt_vm_t *vm;
 	char gone;
 
-	if (sp->busy) {
+	if (sp->busy == SAIS_BUSY_ALL) {
 		lwsl_wsi_warn(pss->wsi, "::::::::::::: ABORTING task alloc due to BUSY on %s", sp->name);
 		return 1;
 	}
@@ -973,12 +979,16 @@ sais_allocate_task(struct vhd *vhd, struct pss *pss, sai_plat_t *sp,
 	 */
 
 	task_template = sais_task_pending(vhd, pss, sp, platform_name,
-					  vm ? vm->event : NULL);
+					  vm ? vm->event : NULL,
+					  sp->busy == SAIS_BUSY_NEW);
 	if (!task_template) {
 		lwsl_info("%s: %s: can't identify pending task\n",
 			    __func__, sp->name);
-		/* a VM is for an event's real tasks, and nothing between them */
-		if (vm)
+		/*
+		 * a VM is for an event's real tasks, and nothing between them;
+		 * and a builder that refused a new task wants no idle one
+		 */
+		if (vm || sp->busy)
 			return 1;
 		/*
 		 * Nothing real for this builder platform to do... it may
@@ -1529,7 +1539,7 @@ sais_plat_find_jobs_cb(lws_sorted_usec_list_t *sul)
 
 	lwsl_info("%s: %s: sp->busy: %d\n", __func__, sp->name, sp->busy);
 
-	if (!sp->busy && sp->wsi && lws_wsi_user(sp->wsi) &&
+	if (sp->busy != SAIS_BUSY_ALL && sp->wsi && lws_wsi_user(sp->wsi) &&
 		/*
 		 * try to bind outstanding task to specific builder
 		 * instance
@@ -1548,13 +1558,18 @@ void
 sais_plat_busy(sai_plat_t *sp, char set)
 {
 	if (set) {
-		lwsl_notice("%s: %s: SETTING BUSY\n", __func__, sp->name);
-		lws_sul_cancel(&sp->sul_find_jobs);
-		sp->busy = 1;
+		lwsl_notice("%s: %s: SETTING BUSY (%s)\n", __func__, sp->name,
+			    set == SAIS_BUSY_NEW ? "new tasks" : "all");
+		/* a refused new task doesn't undo a refused step */
+		if (set > sp->busy)
+			sp->busy = set;
+		/* the next steps of its started tasks may still go */
+		if (sp->busy == SAIS_BUSY_ALL)
+			lws_sul_cancel(&sp->sul_find_jobs);
 		return;
 	}
 
-	sp->busy = 0;
+	sp->busy = SAIS_BUSY_NO;
 	lwsl_info("%s: %s: CLEARING BUSY\n", __func__, sp->name);
 
 	lws_sul_schedule(sp->cx, 0, &sp->sul_find_jobs,
