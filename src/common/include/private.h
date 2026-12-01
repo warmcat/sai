@@ -446,6 +446,12 @@ typedef struct {
 	 * builder is told to stop it and erase the job dir.
 	 */
 	uint64_t			occupied_until;
+	/*
+	 * The unix time the builder accepted the step that set occupied_until,
+	 * so we can say when it was taken: the occupation's length follows the
+	 * builder's own step limit, so it can't be worked back from the end.
+	 */
+	uint64_t			occupied_from;
 } sai_task_t;
 
 struct saib_logproxy {
@@ -1519,7 +1525,7 @@ extern const lws_struct_map_t
 	lsm_schema_map_ta[1],
 	lsm_schema_map_plat_simple[1],
 	lsm_event[17],
-	lsm_task[40],
+	lsm_task[41],
 	lsm_log[9],
 	lsm_artifact[9],
 	lsm_plat_list[1],

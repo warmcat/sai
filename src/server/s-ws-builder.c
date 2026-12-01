@@ -1152,13 +1152,16 @@ sais_process_rej(struct vhd *vhd, struct pss *pss,
 		build_step++;
 		/*
 		 * The builder has the task's job dir for this step, renewed
-		 * for each step it starts: see s-occupation.c
+		 * for each step it starts, for at least as long as the builder
+		 * says it lets a step run: see s-occupation.c
 		 */
 		lws_snprintf(q, sizeof(q),
-			     "update tasks set build_step=%d,occupied_until=%llu "
+			     "update tasks set build_step=%d,occupied_until=%llu,"
+			     "occupied_from=%llu "
 			     "where uuid='%s' and run=(select max(run) from tasks where uuid='%s')",
 			     build_step,
-			     (unsigned long long)sais_occupation_until(),
+			     (unsigned long long)sais_occupation_until(sp),
+			     (unsigned long long)lws_now_secs(),
 			     esc_uuid, esc_uuid);
 		if (sai_sqlite3_statement(pdb, q, "update build_step accepted"))
 			lwsl_err("%s: failed to update build_step\n", __func__);
@@ -1806,6 +1809,7 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 						    sizeof(live_sp->hardware));
 					live_sp->windows			= build->windows;
 					live_sp->job_limit			= build->job_limit;
+					live_sp->step_timeout_secs		= build->step_timeout_secs;
 					live_sp->online				= 1;
 					live_sp->avail_mem_kib			= (unsigned int)-1;
 					live_sp->avail_sto_kib			= (unsigned int)-1;
@@ -1837,6 +1841,7 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 						    sizeof(live_sp->hardware));
 					live_sp->windows			= build->windows;
 					live_sp->job_limit			= build->job_limit;
+					live_sp->step_timeout_secs		= build->step_timeout_secs;
 					live_sp->avail_mem_kib			= (unsigned int)-1;
 					live_sp->avail_sto_kib			= (unsigned int)-1;
 					live_sp->powering_down			= build->powering_down;

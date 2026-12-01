@@ -616,10 +616,17 @@ sais_task_stop_on_builders(struct vhd *vhd, const char *task_uuid,
 	if (!(flags & SAIS_STOP_RESUME))
 		sais_bind_task_to_builder(vhd, NULL, NULL, task_uuid);
 
+	/*
+	 * If this can't reach the builder, a step it has running carries on,
+	 * so say why we didn't tell it
+	 */
+
 	sp = sais_builder_from_uuid(vhd, builder_name);
-	if (!sp)
-		/* Builder not connected, nothing to do */
+	if (!sp) {
+		lwsl_notice("%s: %s: builder %s isn't known, can't stop it "
+			    "there\n", __func__, task_uuid, builder_name);
 		return 0;
+	}
 
 	lws_start_foreach_dll(struct lws_dll2 *, p, vhd->builders.head) {
 		struct pss *pss = lws_container_of(p, struct pss, same);
@@ -629,9 +636,12 @@ sais_task_stop_on_builders(struct vhd *vhd, const char *task_uuid,
 		}
 	} lws_end_foreach_dll(p);
 
-	if (!pss_match)
-		/* Builder is live but has no pss? */
+	if (!pss_match) {
+		lwsl_warn("%s: %s: builder %s has no link (wsi %p), can't stop "
+			  "it there\n", __func__, task_uuid, builder_name,
+			  (void *)sp->wsi);
 		return 0;
+	}
 
 	can = malloc(sizeof *can);
 	if (!can)
@@ -646,6 +656,10 @@ sais_task_stop_on_builders(struct vhd *vhd, const char *task_uuid,
 
 	lws_dll2_add_tail(&can->list, &pss_match->task_cancel_owner);
 	lws_callback_on_writable(pss_match->wsi);
+
+	lwsl_notice("%s: %s: asked builder %s to stop it (erase %d, killed %d, "
+		    "resume %d)\n", __func__, task_uuid, builder_name,
+		    can->erase, can->killed, can->resume);
 
 	return 0;
 }

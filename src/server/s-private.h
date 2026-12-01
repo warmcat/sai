@@ -1130,7 +1130,7 @@ sais_task_stop_on_builders(struct vhd *vhd, const char *task_uuid,
 /* see s-occupation.c */
 
 uint64_t
-sais_occupation_until(void);
+sais_occupation_until(const sai_plat_t *sp);
 void
 sais_occupation_cb(lws_sorted_usec_list_t *sul);
 void

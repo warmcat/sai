@@ -397,6 +397,7 @@ const lws_struct_map_t lsm_task[] = {
 	LSM_SIGNED	(sai_task_t, overran,		"overran"),
 	LSM_SIGNED	(sai_task_t, lost,		"lost"),
 	LSM_UNSIGNED	(sai_task_t, occupied_until,	"occupied_until"),
+	LSM_UNSIGNED	(sai_task_t, occupied_from,	"occupied_from"),
 };
 
 const lws_struct_map_t lsm_schema_json_map_task[] = {

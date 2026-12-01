@@ -162,6 +162,10 @@ sai_event_db_ensure_open(struct lws_context *cx, lws_dll2_owner_t *sqlite3_cache
 		sqlite3_exec(*ppdb, "ALTER TABLE tasks ADD COLUMN occupied_until integer default 0;", NULL, NULL, &err);
 		if (err) sqlite3_free(err);
 		err = NULL;
+		/* default 0: when older occupations began isn't known */
+		sqlite3_exec(*ppdb, "ALTER TABLE tasks ADD COLUMN occupied_from integer default 0;", NULL, NULL, &err);
+		if (err) sqlite3_free(err);
+		err = NULL;
 		/* default 0: older runs only have started, in seconds */
 		sqlite3_exec(*ppdb, "ALTER TABLE tasks ADD COLUMN started_us integer default 0;", NULL, NULL, &err);
 		if (err) sqlite3_free(err);

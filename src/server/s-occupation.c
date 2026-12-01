@@ -26,9 +26,17 @@
  * and while the task is paused or rewound to run a step again.
  *
  * So the task's row records until when its builder may keep the job dir,
- * occupied_until.  Each step the builder accepts renews it for
- * SAIS_JOBDIR_OCCUPY_SECS from then, and it's cleared when the task ends, or
- * is unbound from the builder, eg, reset to run again from the start.
+ * occupied_until, and when the step that set it was taken, occupied_from.
+ * Each step the builder accepts renews it from then, and it's cleared when the
+ * task ends, or is unbound from the builder, eg, reset to run again from the
+ * start.
+ *
+ * How long a step may run is the builder's to say: it stops one that runs past
+ * its build-timeout-secs, and tells us that limit with its platforms.  So the
+ * occupation lasts that long and SAIS_JOBDIR_GRACE_SECS more, for the builder
+ * to stop the step and tell us, and never less than SAIS_JOBDIR_OCCUPY_SECS,
+ * which also covers a builder too old to say.  The builder's own limit always
+ * comes first, and this is only for a step the builder has lost track of.
  *
  * A step that has not finished by the time the occupation runs out has taken
  * too long: the task fails, and its builder is told to kill the step and, once
@@ -55,6 +63,7 @@
 #include "s-private.h"
 
 #define SAIS_JOBDIR_OCCUPY_SECS		(2 * 3600)
+#define SAIS_JOBDIR_GRACE_SECS		(15 * 60)
 #define SAIS_OCCUPATION_CHECK_US	(5 * 60 * LWS_US_PER_SEC)
 
 typedef struct {
@@ -62,6 +71,7 @@ typedef struct {
 	char			uuid[65];
 	char			builder_name[96];
 	uint64_t		occupied_until;
+	uint64_t		occupied_from;
 	int			step;
 	int			state;
 } sais_overdue_t;
@@ -254,10 +264,18 @@ sais_occupation_why_next(struct vhd *vhd, const char *task_uuid,
 			     "said it has room since");
 }
 
+/* until when a step the builder sp accepts now has the task's job dir */
+
 uint64_t
-sais_occupation_until(void)
+sais_occupation_until(const sai_plat_t *sp)
 {
-	return (uint64_t)lws_now_secs() + SAIS_JOBDIR_OCCUPY_SECS;
+	uint64_t secs = SAIS_JOBDIR_OCCUPY_SECS;
+
+	if (sp && (uint64_t)sp->step_timeout_secs + SAIS_JOBDIR_GRACE_SECS >
+									secs)
+		secs = (uint64_t)sp->step_timeout_secs + SAIS_JOBDIR_GRACE_SECS;
+
+	return (uint64_t)lws_now_secs() + secs;
 }
 
 /* end superseded runs, and collect tasks whose occupation ran out */
@@ -268,7 +286,7 @@ sais_occupation_event(struct vhd *vhd, const char *event_uuid,
 {
 	sqlite3 *pdb = NULL;
 	sqlite3_stmt *sm;
-	char q[384];
+	char q[512];
 
 	if (sai_event_db_ensure_open(vhd->context, &vhd->sqlite3_cache,
 				     vhd->sqlite3_path_lhs, event_uuid, 0,
@@ -285,7 +303,7 @@ sais_occupation_event(struct vhd *vhd, const char *event_uuid,
 
 	lws_snprintf(q, sizeof(q),
 		     "SELECT uuid, builder_name, build_step, occupied_until, "
-		     "state FROM tasks WHERE "
+		     "state, occupied_from FROM tasks WHERE "
 		     "occupied_until != 0 AND occupied_until < %llu AND "
 		     "state IN (%d, %d, %d, %d) AND run=(SELECT max(run) "
 		     "FROM tasks t2 WHERE t2.uuid = tasks.uuid)",
@@ -313,6 +331,7 @@ sais_occupation_event(struct vhd *vhd, const char *event_uuid,
 			od->step = sqlite3_column_int(sm, 2);
 			od->occupied_until = (uint64_t)sqlite3_column_int64(sm, 3);
 			od->state = sqlite3_column_int(sm, 4);
+			od->occupied_from = (uint64_t)sqlite3_column_int64(sm, 5);
 			lws_dll2_add_tail(&od->list, overdue);
 		}
 		sqlite3_finalize(sm);
@@ -361,8 +380,9 @@ sais_occupation_cb(lws_sorted_usec_list_t *sul)
 		 * step was taken, until when it had the job dir, and when we
 		 * gave up on it.
 		 */
-		t = (time_t)(od->occupied_until - SAIS_JOBDIR_OCCUPY_SECS);
-		if (lws_http_date_render_from_unix(taken, sizeof(taken), &t))
+		t = (time_t)od->occupied_from;
+		if (!od->occupied_from ||
+		    lws_http_date_render_from_unix(taken, sizeof(taken), &t))
 			lws_strncpy(taken, "?", sizeof(taken));
 		t = (time_t)od->occupied_until;
 		if (lws_http_date_render_from_unix(until, sizeof(until), &t))
