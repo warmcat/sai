@@ -1639,16 +1639,22 @@ sais_planner_plan_step(struct vhd *vhd, sai_plat_t *sp, sai_task_t *task,
 	 * The SAI_PARALLEL it could run at.  A step that doesn't use
 	 * SAI_PARALLEL runs 1.  One never run with SAI_PARALLEL=2 or more runs
 	 * the biggest rung within what the machine was seen delivering, or 2
-	 * when nothing has been, to find out.  One that uses SAI_PARALLEL runs
+	 * when nothing has been, to find out; never past the most the machine
+	 * may carry, which its rows may have lowered below what its cores
+	 * delivered, or it waits for room that can't come.  One that uses
+	 * SAI_PARALLEL runs
 	 * any rung up to the most it has run with, and the rung above that when
 	 * its biggest SAI_PARALLEL delivered more cores than the rung below
 	 * did: SAI_PARALLEL is raised a rung at a time while raising it pays,
 	 * which is how the machine's capacity is found without being told.
 	 */
 	if (st.kind == SAIS_PLAN_KIND_UNKNOWN) {
-		lo = sais_plan_rung_index(SAIS_PLAN_DEFAULT_PARALLEL);
+		lo = sais_plan_rung_at_most(
+				SAIS_PLAN_DEFAULT_PARALLEL < hw->basis->ceiling ?
+				SAIS_PLAN_DEFAULT_PARALLEL : hw->basis->ceiling);
 		for (i = lo; i < SAIS_PLAN_RUNGS; i++)
-			if (sais_plan_ladder[i] * 1000 <= hw->basis->cap_x1000)
+			if (sais_plan_ladder[i] * 1000 <= hw->basis->cap_x1000 &&
+			    sais_plan_ladder[i] <= hw->basis->ceiling)
 				lo = i;
 		hi = lo;
 	} else if (st.kind == SAIS_PLAN_KIND_SCALES) {
