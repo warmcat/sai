@@ -2347,6 +2347,26 @@ saib_consider_allocating_task(struct sai_plat_server *spm, lws_struct_args_t *a,
 				  ">saib> Sai Builder Version: %s, lws: %s\n",
 				  SAI_BUILD_INFO, lws_get_library_version());
 		saib_log_chunk_create(ns, mb, (unsigned int)ml, 3);
+
+		/*
+		 * What this builder thinks the time is, so a log whose times
+		 * don't line up with the server's can be told apart from a
+		 * builder whose clock is off
+		 */
+		{
+			time_t now = time(NULL);
+			char date[48];
+
+			if (lws_http_date_render_from_unix(date, sizeof(date),
+							   &now))
+				lws_strncpy(date, "?", sizeof(date));
+
+			ml = lws_snprintf(mb, sizeof(mb),
+					  ">saib> Builder wallclock: %s "
+					  "(unix %llu)\n", date,
+					  (unsigned long long)now);
+			saib_log_chunk_create(ns, mb, (unsigned int)ml, 3);
+		}
 	}
 
 	saib_log_chunk_create(ns, ">saib>\n", 7, 3);
