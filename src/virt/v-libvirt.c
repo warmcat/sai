@@ -242,6 +242,77 @@ saiv_libvirt_log_disk_sources(const char *xml)
 }
 
 /*
+ * Say inside the VM what it is, for software running in it: an SMBIOS type 11
+ * OEM string, "sai-virt:basis=<basis domain>;vm=<this VM>", that the guest
+ * reads from /sys/firmware/dmi/entries/11-0/raw or dmidecode -t 11.  So eg,
+ * an inventory agent inside it knows it reports from a transient copy of the
+ * basis image, not the basis itself, and which one.
+ *
+ * The domain's own <sysinfo> and <os><smbios> are kept and added to.  If the
+ * basis domain already has the guest see the host's or the emulator's SMBIOS,
+ * changing that would change what it sees, so the VM goes unmarked.  Returns
+ * the new xml to use instead, or NULL if unmarked; xml is not freed.
+ */
+
+static char *
+saiv_libvirt_mark(const char *xml, const char *basis, const char *vm_name)
+{
+	char entry[256], os_tag[128], with[384];
+	const char *os, *e;
+	char *x1, *x2;
+
+	if (strpbrk(basis, "<>&'\";") || strpbrk(vm_name, "<>&'\";"))
+		return NULL;
+
+	if (strstr(xml, "<smbios mode=") &&
+	    !strstr(xml, "<smbios mode='sysinfo'/>")) {
+		lwsl_notice("%s: %s: basis has its own SMBIOS mode, unmarked\n",
+			    __func__, vm_name);
+		return NULL;
+	}
+
+	lws_snprintf(entry, sizeof(entry),
+		     "<entry>sai-virt:basis=%s;vm=%s</entry>", basis, vm_name);
+
+	/* the OEM string, into what sysinfo the basis has, or a new one */
+	if (strstr(xml, "<oemStrings>")) {
+		lws_snprintf(with, sizeof(with), "<oemStrings>%s", entry);
+		x1 = replace_string(xml, "<oemStrings>", with);
+	} else if (strstr(xml, "<sysinfo type='smbios'>")) {
+		lws_snprintf(with, sizeof(with),
+			     "<sysinfo type='smbios'><oemStrings>%s</oemStrings>",
+			     entry);
+		x1 = replace_string(xml, "<sysinfo type='smbios'>", with);
+	} else {
+		lws_snprintf(with, sizeof(with),
+			     "<sysinfo type='smbios'><oemStrings>%s</oemStrings>"
+			     "</sysinfo></domain>", entry);
+		x1 = replace_string(xml, "</domain>", with);
+	}
+	if (!x1)
+		return NULL;
+
+	if (strstr(x1, "<smbios mode='sysinfo'/>"))
+		return x1;
+
+	/* and the guest to be shown it: <smbios mode='sysinfo'/> in <os> */
+	os = strstr(x1, "<os>");
+	if (!os)
+		os = strstr(x1, "<os ");
+	e = os ? strchr(os, '>') : NULL;
+	if (!e || e[-1] == '/' || lws_ptr_diff_size_t(e, os) + 1 >= sizeof(os_tag)) {
+		free(x1);
+		return NULL;
+	}
+	lws_strnncpy(os_tag, os, lws_ptr_diff_size_t(e, os) + 1, sizeof(os_tag));
+	lws_snprintf(with, sizeof(with), "%s<smbios mode='sysinfo'/>", os_tag);
+	x2 = replace_string(x1, os_tag, with);
+	free(x1);
+
+	return x2;
+}
+
+/*
  * Give the VM's NICs their MACs, see saiv_vm_mac(): the basis domain's in xml
  * are overwritten in place.  Returns nonzero if they couldn't be made, then
  * the caller should remove them instead.
@@ -506,6 +577,15 @@ ops_libvirt_spawn(struct sai_virt *virt, struct saiv_vm *vm)
 	if (saiv_libvirt_set_macs(virt, vm, xml3))
 		/* libvirt makes up random ones */
 		strip_xml_tags(xml3, "<mac address=", "/>");
+
+	{
+		char *marked = saiv_libvirt_mark(xml3, vm->plat->name, vm->name);
+
+		if (marked) {
+			free(xml3);
+			xml3 = marked;
+		}
+	}
 
 	/* 4. Boot the transient domain */
 	dom = virDomainCreateXML(c, xml3, 0);
