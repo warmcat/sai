@@ -115,6 +115,7 @@ saib_artifact_tx(void *userobj, lws_ss_tx_ordinal_t ord, uint8_t *buf,
 	if (n < 0) {
 		lwsl_err("%s: artifact read failed: fd: %d, errno: %d\n",
 				__func__, ap->fd, errno);
+		ap->why = "reading the file failed";
 		*len = 0;
 		close(ap->fd);
 		ap->fd = -1;
@@ -172,6 +173,23 @@ saib_artifact_state(void *userobj, void *sh, lws_ss_constate_t state,
 	case LWSSSCS_DESTROYING:
 
 		// lwsl_notice("%s: LWSSSCS_DESTROYING\n", __func__);
+
+		/*
+		 * The task's steps are over, and nobody sees our local log in
+		 * a VM that's about to go, so say in the task's log if it
+		 * didn't all go.  Having sent it all isn't knowing that it
+		 * was stored: sai-server says that in the task log itself.
+		 */
+		if (ap->ns && ap->ns->spm &&
+		    (!ap->sent_json || ap->ofs != ap->len))
+			saib_task_logf(ap->ns->spm, NULL, ap->task_uuid,
+				       "Artifact %s: upload stopped after "
+				       "%llu of %llu bytes: %s",
+				       ap->blob_filename,
+				       (unsigned long long)ap->ofs,
+				       (unsigned long long)ap->len,
+				       ap->why ? ap->why : "abandoned");
+
 		/*
 		 * We clean up everything about the upload here
 		 */
@@ -201,10 +219,23 @@ saib_artifact_state(void *userobj, void *sh, lws_ss_constate_t state,
 
 	case LWSSSCS_TIMEOUT:
 		lwsl_info("%s: timeout\n", __func__);
+		if (!ap->why)
+			ap->why = "timed out";
+		return LWSSSSRET_DESTROY_ME;
+
+	case LWSSSCS_UNREACHABLE:
+		ap->why = "sai-server unreachable";
+		break;
+
+	case LWSSSCS_ALL_RETRIES_FAILED:
+		if (!ap->why)
+			ap->why = "unable to connect to sai-server";
 		return LWSSSSRET_DESTROY_ME;
 
 	case LWSSSCS_DISCONNECTED:
 		// lwsl_notice("%s: LWSSSCS_DISCONNECTED\n", __func__);
+		if (!ap->why)
+			ap->why = "sai-server closed the connection";
 		/* don't retry */
 		return LWSSSSRET_DESTROY_ME;
 

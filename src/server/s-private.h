@@ -309,6 +309,10 @@ struct pss {
 	uint64_t		artifact_length;
 	/* the artifact's row, deleted if the upload doesn't complete */
 	uint64_t		artifact_rowid;
+	/* whose and which it is, to say in the task's log if it didn't */
+	char			artifact_task_uuid[65];
+	char			artifact_name[65];
+	const char		*artifact_why;
 
 	unsigned int		spa_failed:1;
 	unsigned int		subsequent:1; /* for individual JSON */

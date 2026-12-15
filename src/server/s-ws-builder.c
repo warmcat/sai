@@ -2188,6 +2188,10 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 				if (n) {
 					lwsl_err("%s: artifact nonce mismatch\n",
 						 __func__);
+					sais_task_logf(vhd, ap->task_uuid,
+						"artifact %s refused: its upload "
+						"nonce isn't this task's",
+						ap->blob_filename);
 					goto afail;
 				}
 
@@ -2221,6 +2225,10 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 							 &o, (unsigned int)ap->uid)) {
 					lwsl_err("%s: failed artifact struct insert\n",
 							__func__);
+					sais_task_logf(vhd, ap->task_uuid,
+						"artifact %s not stored: unable "
+						"to add it to the event's db",
+						ap->blob_filename);
 
 					goto afail;
 				}
@@ -2239,6 +2247,10 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 									 SQLITE_OK) {
 					lwsl_err("%s: %s: %s: fail\n", __func__, s,
 						 sqlite3_errmsg(pss->pdb_artifact));
+					sais_task_logf(vhd, ap->task_uuid,
+						"artifact %s not stored: unable "
+						"to find its row in the event's db",
+						ap->blob_filename);
 					goto afail;
 				}
 
@@ -2249,6 +2261,13 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 				 */
 				pss->artifact_rowid = rid;
 				pss->artifact_length = ap->len;
+				lws_strncpy(pss->artifact_task_uuid,
+					    ap->task_uuid,
+					    sizeof(pss->artifact_task_uuid));
+				lws_strncpy(pss->artifact_name,
+					    ap->blob_filename,
+					    sizeof(pss->artifact_name));
+				pss->artifact_why = NULL;
 
 				/*
 				 * Set the blob size on associated row
@@ -2264,6 +2283,8 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 						 NULL, NULL, NULL) != SQLITE_OK) {
 					lwsl_err("%s: %s: %s: fail\n", __func__, s,
 						 sqlite3_errmsg(pss->pdb_artifact));
+					pss->artifact_why = "no room for it in "
+							    "the event's db";
 					goto afail;
 				}
 
@@ -2277,6 +2298,8 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 						  "artifacts", "blob", (sqlite3_int64)rid, 1,
 						  &pss->blob_artifact) != SQLITE_OK) {
 					lwsl_err("%s: unable to open blob\n", __func__);
+					pss->artifact_why = "unable to open its "
+							    "blob in the event's db";
 					goto afail;
 				}
 
@@ -2300,6 +2323,8 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 						   (uint8_t *)buf + (bl - (unsigned int)m), (int)m,
 						   (int)pss->artifact_offset)) {
 					lwsl_err("%s: writing blob failed\n", __func__);
+					pss->artifact_why = "writing it to the "
+							    "event's db failed";
 					goto afail;
 				}
 
@@ -2314,6 +2339,11 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 				int state;
 
 				lwsl_notice("%s: blob upload finished\n", __func__);
+				sais_task_logf(vhd, pss->artifact_task_uuid,
+					       "artifact %s stored, %llu bytes",
+					       pss->artifact_name,
+					       (unsigned long long)
+							pss->artifact_length);
 				pss->bulk_binary_data = 0;
 				sais_pss_drop_why(pss, "artifact upload "
 						  "finished, as planned");
@@ -2612,6 +2642,13 @@ sais_artifact_upload_end(struct vhd *vhd, struct pss *pss)
 			    "dropping it\n", __func__,
 			    (unsigned long long)pss->artifact_offset,
 			    (unsigned long long)pss->artifact_length);
+		sais_task_logf(vhd, pss->artifact_task_uuid,
+			       "artifact %s dropped, it ended after %llu of "
+			       "%llu bytes: %s", pss->artifact_name,
+			       (unsigned long long)pss->artifact_offset,
+			       (unsigned long long)pss->artifact_length,
+			       pss->artifact_why ? pss->artifact_why :
+					"the connection closed");
 		lws_snprintf(q, sizeof(q), "delete from artifacts where "
 			     "rowid=%llu",
 			     (unsigned long long)pss->artifact_rowid);

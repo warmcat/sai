@@ -796,6 +796,8 @@ typedef struct {
 	void				*opaque_data;
 
 	struct sai_nspawn		*ns;
+	/* builder: why the upload stopped, for the task log, if it did */
+	const char			*why;
 	char				task_uuid[65];
 	char				artifact_up_nonce[33];
 	char				artifact_down_nonce[33];

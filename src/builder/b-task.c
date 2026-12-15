@@ -1781,6 +1781,8 @@ artifact_glob_cb(void *data, const char *path)
 	lwsl_notice("%s: moving %s -> %s\n", __func__, path, upp);
 	if (rename(path, upp)) {
 		lwsl_err("%s: mv artifact %s %s failed\n", __func__, path, upp);
+		saib_task_logf(ns->spm, ns, NULL, "Artifact %s: unable to move "
+			       "it aside to upload it (errno %d)", ph, errno);
 		return 1;
 	}
 
@@ -1790,6 +1792,9 @@ artifact_glob_cb(void *data, const char *path)
 			  NULL, NULL)) {
 		lwsl_err("%s: failed to create secure stream\n",
 			 __func__);
+		saib_task_logf(ns->spm, ns, NULL, "Artifact %s: unable to "
+			       "start its upload", ph);
+		unlink(upp);
 		return -1;
 	}
 
