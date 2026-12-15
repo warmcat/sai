@@ -219,7 +219,12 @@ struct pss {
 	struct lws_buflist	*power_rx_cache;
 
 	sqlite3			*pdb_artifact;
-	sqlite3_blob		*blob_artifact;
+	/*
+	 * What has arrived of an artifact and isn't in its blob yet, see
+	 * sais_artifact_flush()
+	 */
+	uint8_t			*artifact_buf;
+	size_t			artifact_buffered;
 
 	sais_pool_session_t	*pool; /* it's a pool sync connection */
 	sais_inputs_session_t	*inputs; /* it's an inputs fetch connection */

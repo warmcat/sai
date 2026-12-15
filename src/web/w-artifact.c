@@ -35,7 +35,7 @@ sai_task_uuid_to_event_uuid(char *event_uuid33, const char *task_uuid65)
 
 int
 saiw_get_blob(struct vhd *vhd, const char *url, sqlite3 **pdb,
-	      sqlite3_blob **blob, uint64_t *length)
+	      uint64_t *rowid, uint64_t *length)
 {
 	char task_uuid[66], event_uuid[34], nonce[34], qu[200],
 	     esc[66], esc1[34];
@@ -141,20 +141,25 @@ saiw_get_blob(struct vhd *vhd, const char *url, sqlite3 **pdb,
 		goto fail;
 	}
 
-	/*
-	 * Get a read-only handle on the blob
-	 */
-
-	if (sqlite3_blob_open(*pdb, "main", "artifacts", "blob", (sqlite3_int64)rid, 0, blob) != SQLITE_OK) {
-		lwsl_err("%s: unable to open blob, rid %d\n", __func__, (int)rid);
+	if (!rid) {
+		lwsl_err("%s: no rowid for %s\n", __func__, qu);
 		goto fail;
 	}
+
+	/*
+	 * We don't hold the blob open: while it's open, it holds this
+	 * connection's read transaction, so everything else we read from the
+	 * event's db while the artifact goes out would be as it was when the
+	 * download started.  It's opened for each piece we send instead.
+	 */
+
+	*rowid = rid;
 
 	lwsac_free(&ac); /* drop the lwsac holding that result */
 
 	/*
-	 * It was successful, *length was set, *pdb and *blob are live handles
-	 * to the db and the blob itself.
+	 * It was successful, *length and *rowid were set, *pdb is a live
+	 * handle on the event's db.
 	 */
 
 	return 0;

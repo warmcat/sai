@@ -43,6 +43,15 @@
  */
 #define SAIS_LOADREPORT_REASSEMBLY_MAX (64 * 1024)
 
+/*
+ * An upload's artifact is written to its blob this much at a time, each write
+ * committing by itself, see sais_artifact_flush()
+ */
+#define SAIS_ARTIFACT_FLUSH		(256 * 1024)
+
+static int
+sais_artifact_flush(struct pss *pss);
+
 const lws_struct_map_t lsm_schema_map_ta[] = {
 	LSM_SCHEMA (sai_task_t,	    NULL, lsm_task,    "com-warmcat-sai-ta"),
 };
@@ -909,7 +918,7 @@ sais_conn_closed_log(struct vhd *vhd, struct pss *pss, struct lws *wsi)
 		lws_strncpy(kind, "pool sync", sizeof(kind));
 	else if (pss->inputs)
 		lws_strncpy(kind, "inputs fetch", sizeof(kind));
-	else if (pss->pdb_artifact || pss->blob_artifact ||
+	else if (pss->pdb_artifact || pss->artifact_buf ||
 		 pss->artifact_length)
 		lws_strncpy(kind, "artifact upload", sizeof(kind));
 	else if (host) {
@@ -2289,19 +2298,17 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 				}
 
 				/*
-				 * Open a blob on the associated row... the blob handle
-				 * is closed when this stream closes for whatever
-				 * reason.
+				 * What arrives is gathered here and written to
+				 * the blob a piece at a time, see
+				 * sais_artifact_flush()
 				 */
 
-				if (sqlite3_blob_open(pss->pdb_artifact, "main",
-						  "artifacts", "blob", (sqlite3_int64)rid, 1,
-						  &pss->blob_artifact) != SQLITE_OK) {
-					lwsl_err("%s: unable to open blob\n", __func__);
-					pss->artifact_why = "unable to open its "
-							    "blob in the event's db";
+				pss->artifact_buf = malloc(SAIS_ARTIFACT_FLUSH);
+				if (!pss->artifact_buf) {
+					pss->artifact_why = "out of memory";
 					goto afail;
 				}
+				pss->artifact_buffered = 0;
 
 				/*
 				 * First time around, m == number of bytes let in buf
@@ -2315,21 +2322,43 @@ sais_ws_json_rx_builder(struct vhd *vhd, struct pss *pss, uint8_t *buf, size_t b
 			}
 
 			if (m) {
-				lwsl_info("%s: blob write +%d, ofs %llu / %llu, len %d (0x%02x)\n",
+				const uint8_t *in = (const uint8_t *)buf +
+						    (bl - (unsigned int)m);
+				size_t left = (size_t)m, chunk;
+
+				lwsl_info("%s: blob rx +%d, ofs %llu / %llu, len %d (0x%02x)\n",
 					    __func__, (int)(bl - (unsigned int)m),
 					    (unsigned long long)pss->artifact_offset,
 					    (unsigned long long)pss->artifact_length, m, buf[0]);
-				if (sqlite3_blob_write(pss->blob_artifact,
-						   (uint8_t *)buf + (bl - (unsigned int)m), (int)m,
-						   (int)pss->artifact_offset)) {
-					lwsl_err("%s: writing blob failed\n", __func__);
-					pss->artifact_why = "writing it to the "
-							    "event's db failed";
+
+				if (pss->artifact_offset + pss->artifact_buffered +
+						left > pss->artifact_length) {
+					pss->artifact_why = "more of it came "
+							    "than it said it had";
 					goto afail;
 				}
 
+				while (left) {
+					chunk = SAIS_ARTIFACT_FLUSH -
+						pss->artifact_buffered;
+					if (chunk > left)
+						chunk = left;
+					memcpy(pss->artifact_buf +
+					       pss->artifact_buffered, in, chunk);
+					pss->artifact_buffered += chunk;
+					in += chunk;
+					left -= chunk;
+
+					if ((pss->artifact_buffered ==
+							SAIS_ARTIFACT_FLUSH ||
+					     pss->artifact_offset +
+						pss->artifact_buffered ==
+						pss->artifact_length) &&
+					    sais_artifact_flush(pss))
+						goto afail;
+				}
+
 				lws_set_timeout(pss->wsi, PENDING_TIMEOUT_HTTP_CONTENT, 5);
-				pss->artifact_offset = pss->artifact_offset + (uint64_t)m;
 			} else
 				lwsl_info("%s: no m\n", __func__);
 
@@ -2619,6 +2648,51 @@ afail:
 }
 
 /*
+ * Write what we gathered of the artifact to its blob.
+ *
+ * The blob is only open while we write to it.  The event's db connection is
+ * shared by everything sai-server does with the event, and an open blob is a
+ * statement in progress on it, which holds every write on the connection
+ * uncommitted, not just ours: while an upload was waiting on the network with
+ * its blob open, the task's state changes, its logs and the other artifacts
+ * weren't in the db for sai-web to find when it was told about them.
+ */
+
+static int
+sais_artifact_flush(struct pss *pss)
+{
+	sqlite3_blob *blob;
+	int r;
+
+	if (!pss->artifact_buffered)
+		return 0;
+
+	if (sqlite3_blob_open(pss->pdb_artifact, "main", "artifacts", "blob",
+			      (sqlite3_int64)pss->artifact_rowid, 1,
+			      &blob) != SQLITE_OK) {
+		lwsl_err("%s: unable to open blob\n", __func__);
+		pss->artifact_why = "unable to open its blob in the event's db";
+		return 1;
+	}
+
+	r = sqlite3_blob_write(blob, pss->artifact_buf,
+			       (int)pss->artifact_buffered,
+			       (int)pss->artifact_offset);
+	sqlite3_blob_close(blob);
+
+	if (r != SQLITE_OK) {
+		lwsl_err("%s: writing blob failed\n", __func__);
+		pss->artifact_why = "writing it to the event's db failed";
+		return 1;
+	}
+
+	pss->artifact_offset += pss->artifact_buffered;
+	pss->artifact_buffered = 0;
+
+	return 0;
+}
+
+/*
  * An artifact upload connection is over, one way or another.  The row went in
  * with a zeroblob of the full length before any of the data arrived, so an
  * upload that ended early would leave a file of the right size with zeros
@@ -2631,10 +2705,11 @@ sais_artifact_upload_end(struct vhd *vhd, struct pss *pss)
 {
 	char q[96];
 
-	if (pss->blob_artifact) {
-		sqlite3_blob_close(pss->blob_artifact);
-		pss->blob_artifact = NULL;
+	if (pss->artifact_buf) {
+		free(pss->artifact_buf);
+		pss->artifact_buf = NULL;
 	}
+	pss->artifact_buffered = 0;
 
 	if (pss->pdb_artifact && pss->artifact_rowid &&
 	    pss->artifact_offset < pss->artifact_length) {

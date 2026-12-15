@@ -163,13 +163,11 @@ saiw_event_db_close_all_now(struct vhd *vhd)
 }
 
 /*
- * Release any artifact-download state on pss.  saiw_get_blob() opened a
- * read-only blob on the event db and took a refcount on the cached db handle;
- * the open blob also pins a read transaction on that db (blocking WAL
- * checkpointing while it exists).  Once the artifact has gone out -- or the
+ * Release any artifact-download state on pss.  saiw_get_blob() took a
+ * refcount on the cached db handle.  Once the artifact has gone out -- or the
  * client went away mid-stream, or the transaction is being unbound from us on
  * a keepalive connection that is moving on to a fresh transaction with a
- * fresh pss -- the blob and the db refcount must be released here.
+ * fresh pss -- the db refcount must be released here.
  */
 static void
 saiw_close_artifact(struct pss *pss)
@@ -183,10 +181,7 @@ saiw_close_artifact(struct pss *pss)
 	if (!pss)
 		return;
 
-	if (pss->blob_artifact) {
-		sqlite3_blob_close(pss->blob_artifact);
-		pss->blob_artifact = NULL;
-	}
+	pss->artifact_rowid = 0;
 
 	if (pss->pdb_artifact) {
 		sai_event_db_close(&pss->vhd->sqlite3_cache,
@@ -608,7 +603,7 @@ w_callback_ws(struct lws *wsi, enum lws_callback_reasons reason, void *user,
 					  (const char *)in +
 					  (mu == SHMUT_ARTIFACTS ? 11 : 15),
 					  &pss->pdb_artifact,
-					  &pss->blob_artifact,
+					  &pss->artifact_rowid,
 					  &pss->artifact_length)) {
 				lwsl_notice("%s: get_blob failed\n", __func__);
 				resp = 404;
@@ -690,17 +685,39 @@ http_resp:
 		if (pss && pss->fleetlog_sending)
 			return saiw_fleetlog_writeable(pss, wsi);
 
-		if (!pss || !pss->blob_artifact)
+		if (!pss || !pss->pdb_artifact || !pss->artifact_rowid)
 			break;
 
 		n = lws_ptr_diff(end, start);
 		if ((int)(pss->artifact_length - pss->artifact_offset) < n)
 			n = (int)(pss->artifact_length - pss->artifact_offset);
 
-		if (sqlite3_blob_read(pss->blob_artifact, start, n,
-				      (int)pss->artifact_offset)) {
-			lwsl_err("%s: blob read failed\n", __func__);
-			return -1;
+		{
+			sqlite3_blob *blob;
+			int r;
+
+			/*
+			 * Only open while we read this piece: an open blob
+			 * holds the connection's read transaction, which
+			 * would keep all we read from the event's db as it
+			 * was when the download started, see saiw_get_blob()
+			 */
+			if (sqlite3_blob_open(pss->pdb_artifact, "main",
+					      "artifacts", "blob",
+					      (sqlite3_int64)pss->artifact_rowid,
+					      0, &blob) != SQLITE_OK) {
+				lwsl_err("%s: unable to open blob\n", __func__);
+				return -1;
+			}
+
+			r = sqlite3_blob_read(blob, start, n,
+					      (int)pss->artifact_offset);
+			sqlite3_blob_close(blob);
+
+			if (r != SQLITE_OK) {
+				lwsl_err("%s: blob read failed\n", __func__);
+				return -1;
+			}
 		}
 
 		pss->artifact_offset = pss->artifact_offset + (unsigned int)n;

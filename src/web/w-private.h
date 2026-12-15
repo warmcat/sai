@@ -161,7 +161,7 @@ struct pss {	struct vhd		*vhd;
 	unsigned int		casual_req_next;
 
 	sqlite3			*pdb_artifact;
-	sqlite3_blob		*blob_artifact;
+	uint64_t		artifact_rowid; /* 0 if no download */
 
 	/*
 	 * Feed (rss.xml / rss.json) http transaction, see w-rss.c: the
@@ -371,7 +371,7 @@ saiw_central_cb(lws_sorted_usec_list_t *sul);
 
 int
 saiw_get_blob(struct vhd *vhd, const char *url, sqlite3 **pdb,
-	      sqlite3_blob **blob, uint64_t *length);
+	      uint64_t *rowid, uint64_t *length);
 
 int
 saiw_browsers_task_state_change(struct vhd *vhd, const char *task_uuid);
