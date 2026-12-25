@@ -385,8 +385,12 @@ predicted to take 23 minutes and took 28, where its siblings took 8 to 12.
 Nothing is ever run alone to be measured, and no machine is held: a step
 that waits does so because every way of starting it would get less done,
 it wouldn't finish, or something running wouldn't, and it is offered again
-when a step on the machine ends.  A new task's git steps count 1 and are
-admitted while that takes no running step's finish.  Idle slices are load
+when a step on the machine ends.  A new task is admitted to a machine,
+which binds it to that builder, while a step wanting a core could start
+there: its git steps want less, but its build steps follow them, and a task
+that checked out on a machine its build then has to wait for is stuck there,
+no longer unmet, so nothing brings up another builder or VM for it.  A task
+not admitted stays unmet.  Idle slices are load
 on the machine and share its cores like anything else, but they fill time
 real work doesn't want and give way to it: when a real step starting would
 get less than it can use with the slices on the cores, one is told to stop,

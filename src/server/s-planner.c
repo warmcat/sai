@@ -162,6 +162,8 @@ const int sais_plan_ladder[SAIS_PLAN_RUNGS] =
 #define SAIS_PLAN_FIRST_MIN_X1000	1000
 /* what a task's checkout is counted as wanting before it's measured, x1000 */
 #define SAIS_PLAN_GIT_OWN_X1000		500
+/* a new task is admitted where its build steps could have this, x1000 */
+#define SAIS_PLAN_ROOM_OWN_X1000	1000
 /* waiting to start wider must have all done this much sooner than starting now */
 #define SAIS_PLAN_LATER_PCT		5
 /* a running step that keeps this much of its share loses nothing to a start */
@@ -2058,10 +2060,22 @@ scored:
 
 /*
  * May a new task start its first step on the platform?  Its git steps count
- * 1 and take a fraction of a core: yes while that fits under any limit on
- * the machine's load, and takes no running step's finish.  An idle slice
- * asking needs a whole core nothing wants, counting everything, so idle
- * can't push out idle.
+ * 1 and take a fraction of a core, but starting them binds the task to this
+ * builder, and what it needs room for is the build steps that follow.  So:
+ * yes while a step that wants a core fits under any limit on the machine's
+ * load, has the machine get as much done with it on as without, and takes
+ * no running step's finish, the tests a build step at SAI_PARALLEL=1 has to
+ * pass, see sais_planner_plan_step().
+ *
+ * Judged on the checkout's sliver alone, a VM running an hours-long step
+ * that every build step beside it would have made late went on being given
+ * new tasks: each checked out, then waited for the VM with its build.  A
+ * task bound to a builder isn't unmet, so sai-virt, with slots and memory
+ * free, was never asked for the VMs that would have run them at once.  A
+ * task not admitted here stays unmet, for another builder or a new VM.
+ *
+ * An idle slice asking needs a whole core nothing wants, counting
+ * everything, so idle can't push out idle.
  */
 
 int
@@ -2069,7 +2083,7 @@ sais_planner_room(struct vhd *vhd, sai_plat_t *sp, int for_idle)
 {
 	struct sais_plan_sharer s[SAIS_PLAN_SHARERS];
 	sais_hardware_t *hw = sp->hw;
-	int load, all, n, i, used = 0, base[SAIS_PLAN_SHARERS];
+	int load, all, n, i, used = 0, with = 0, base[SAIS_PLAN_SHARERS];
 	lws_usec_t proj;
 
 	if (!hw)
@@ -2097,15 +2111,24 @@ sais_planner_room(struct vhd *vhd, sai_plat_t *sp, int for_idle)
 		return sais_plan_deliver(hw->basis, all + 1) - used >= 1000;
 	}
 
-	/* what each has now, to tell who'd lose any of it to the checkout */
+	/* what each has now, to tell who'd lose any of it to the start */
 	n = sais_plan_sharers(vhd, hw, s, NULL, 0, 0, &all);
 	sais_plan_share(hw, s, n, all);
-	for (i = 0; i < n; i++)
+	for (i = 0; i < n; i++) {
 		base[i] = s[i].share;
+		used += s[i].share;
+	}
 
-	n = sais_plan_sharers(vhd, hw, s, NULL, 1, SAIS_PLAN_GIT_OWN_X1000,
+	n = sais_plan_sharers(vhd, hw, s, NULL, 1, SAIS_PLAN_ROOM_OWN_X1000,
 			      &all);
 	sais_plan_share(hw, s, n, all);
+	for (i = 0; i < n; i++)
+		with += s[i].share;
+
+	/* over the knee: everything on the machine would pay for it */
+	if ((int64_t)with * 100 <
+	    (int64_t)used * (100 - SAIS_PLAN_START_MARGIN_PCT))
+		return 0;
 
 	return !sais_plan_starves(s, base, n - 1, lws_now_usecs(), &proj);
 }
